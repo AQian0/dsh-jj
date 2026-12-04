@@ -14,7 +14,7 @@
 
 ## 环境与命令
 
-- **工具链版本**：通过全局 `vp`（Vite+）统一管理环境与依赖（底层锁文件由 `packageManager: pnpm@12.16.1` 驱动）：Node.js 24.11+（CI 固定 Node 24）、`jj` 0.47.1 + `git`（均需在 `PATH`，测试使用真实仓库夹具）、`vite-plus@1.4.0`、`@vitest/coverage-v8@5.0.5`、`typescript@7.0.2`、`@types/node@26.6.5`。
+- **工具链版本**：通过全局 `vp`（Vite+）统一管理环境与依赖（底层锁文件由 `packageManager: pnpm@12.16.1` 驱动）：Node.js 24.11+（CI 固定 Node 24）、`jj` 0.48.0 + `git`（均需在 `PATH`，测试使用真实仓库夹具）、`vite-plus@1.4.0`、`@vitest/coverage-v8@5.0.5`、`typescript@7.0.2`、`@types/node@26.6.5`。
 - **测试专用 devDependency**：`@deepseek-ai/dsh-session-projection` 仅供 `test/guard-cwd.test.ts` 构造 `WorkingDirectoryService`，须与安装树中 `@deepseek-ai/dsh-working-directory` 的 exact peer 同步升级，更新后跑 `vp install` 刷新 `pnpm-lock.yaml`。
 - **首次准备**：仓库根执行 `vp install`（`pnpm-lock.yaml` 已提交）；查询 DSH API 直接读本地 `node_modules/@deepseek-ai/*`。
 - **构建/测试分工**：构建用 `tsc`（主包 `tsconfig.json` + 客户端 `tsconfig.client.json`，调用 `vp run build`）；格式化（Oxfmt）、lint（Oxlint）与单元测试/覆盖率（Vitest + v8）统一由 `vite.config.ts` 配置并经 `vp` 执行。
