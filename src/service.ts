@@ -1143,14 +1143,20 @@ export class JjOperations {
    * `jj workspace add <path> [--name n] [-r r]… [-m m] [--colocate]`, then read
    * the workspace back.
    *
+   * When `parents` is omitted, `-r @-` is always passed explicitly. jj 0.48
+   * changed `jj workspace add` without `-r` to evaluate `revsets.workspace-add`
+   * (default `heads(::@ & immutable())`), which in a local-only repository
+   * resolves to `root()` and drops every mutable commit made before isolation.
+   * Passing `-r @-` preserves the documented contract across jj 0.47 and 0.48+
+   * (after `jj_commit`, the new workspace starts on the commit just made) and
+   * stays consistent with the `@-` base recorded for `jj_workspace_restore`.
+   *
    * A parent that resolves to `@` is special-cased. It names the current
    * *working-copy* change, which is usually the fresh empty change left by the last
    * commit; using it as a parent puts that empty commit into the new workspace's
    * ancestry, and it later reaches the handed-off (and pushed) linear history as an
-   * empty commit.
-   * Since `jj workspace add` without `-r` already bases the new workspace on the
-   * parents of `@` (the last committed change), an empty `@` parent is dropped with
-   * a note. Once `@` contains uncommitted content it cannot be dropped safely (the
+   * empty commit. An empty `@` parent is therefore replaced with `@-` (with a
+   * note). Once `@` contains uncommitted content it cannot be dropped safely (the
    * commit would be undescribed and owned by the source workspace), so the call is
    * refused with the commit-first instruction instead.
    *
@@ -1213,16 +1219,22 @@ export class JjOperations {
   }
 
   /**
-   * Drop a parent that resolves to the current working-copy change, or refuse it.
+   * Resolve the effective parents for `jj workspace add`: default to `@-`, and
+   * drop or refuse a parent that resolves to the current working-copy change.
+   *
+   * jj 0.48 changed bare `jj workspace add` to evaluate `revsets.workspace-add`
+   * (`heads(::@ & immutable())`), which breaks post-commit isolation and local-only
+   * repositories where `immutable()` is only `root()`. Always passing `-r @-` when
+   * no parents were specified (or after dropping an empty `@`) keeps the new
+   * workspace rooted on `@`'s parents across jj versions and user configs.
    *
    * `jj workspace add -r @` (or `-r <@'s change id>`, or any revset selecting `@`)
    * makes the current working-copy change a parent of the new workspace. After a
    * commit that change is the fresh empty change, so the new workspace's chain
    * would gain an empty description-less commit that reaches the handed-off/pushed
-   * history as an empty commit. Omitting `-r` already bases the new workspace on
-   * `@`'s parents, so a bare empty `@` is dropped. A non-empty `@` is refused:
-   * committing it is the caller's decision, and as an unspecified working-copy
-   * commit it would still pollute the new chain.
+   * history as an empty commit. A bare empty `@` is replaced with `@-`; a non-empty
+   * `@` is refused because committing it is the caller's decision, and as an
+   * undescribed working-copy commit it would still pollute the new chain.
    *
    * Parents are compared as *revisions*, not strings: a change id copied from
    * `jj_status`/`jj_log` must hit the same guard as the literal `@` revset.
@@ -1237,7 +1249,7 @@ export class JjOperations {
     parents: readonly string[],
     signal?: AbortSignal,
   ): Promise<{ parents: readonly string[]; note?: string }> {
-    if (parents.length === 0) return { parents };
+    if (parents.length === 0) return { parents: ['@-'] };
     const workingCopyIndexes: number[] = [];
     for (const [index, parent] of parents.entries()) {
       // An invalid/unresolvable revset yields no overlap here and is then reported
@@ -1258,7 +1270,7 @@ export class JjOperations {
       );
     }
     return {
-      parents: [],
+      parents: ['@-'],
       note: 'The requested parent @ (the empty working-copy change) was dropped: jj_workspace_add already bases the new workspace on its parent commit (the last committed change), so no empty commit enters the new chain.',
     };
   }

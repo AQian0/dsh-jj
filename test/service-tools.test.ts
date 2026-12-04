@@ -1050,8 +1050,8 @@ async function makeSharedBaseFixture(t: Parameters<typeof makeFixture>[0], label
   await commitWorkingCopy(fx, repo, 'feat: pre-isolation');
   const one = join(fx.root, 'ws-one');
   const two = join(fx.root, 'ws-two');
-  await mustRun(fx.run, ['jj', 'workspace', 'add', one, '--name', 'one'], repo);
-  await mustRun(fx.run, ['jj', 'workspace', 'add', two, '--name', 'two'], repo);
+  await mustRun(fx.run, ['jj', 'workspace', 'add', one, '--name', 'one', '-r', '@-'], repo);
+  await mustRun(fx.run, ['jj', 'workspace', 'add', two, '--name', 'two', '-r', '@-'], repo);
   const upstream = join(fx.root, 'ws-upstream');
   await mustRun(fx.run, ['jj', 'workspace', 'add', upstream, '--name', 'upstream', '-r', 'main'], repo);
   await writeFixtureFile(fx, upstream, 'up.txt', 'up');
@@ -2451,7 +2451,11 @@ test('operation layer: workspaceAdd drops an empty @ parent so no empty commit e
   )) as Record<string, unknown>;
   assert.deepEqual(validateJsonSchemaValue(tool.output.schema, value), [], `output: ${JSON.stringify(value)}`);
   assert.match(String(value['note'] ?? ''), /dropped/);
-  assert.ok(!calls.some((argv) => argv.includes('workspace') && argv.includes('-r')), 'no -r @ reaches jj');
+  const wsAddCall = calls.find((argv) => argv.includes('workspace') && argv.includes('add'));
+  assert.ok(wsAddCall !== undefined, 'jj workspace add ran');
+  const revFlagIndex = wsAddCall.indexOf('-r');
+  assert.equal(wsAddCall[revFlagIndex + 1], '@-', 'explicit -r @- replaces the dropped empty @ parent');
+  assert.ok(!wsAddCall.some((token, index) => token === '-r' && wsAddCall[index + 1] === '@'), 'no -r @ reaches jj');
 
   const wsPath = fx.path('ws-at-parent');
   const ancestry = await operations.log(wsPath, 'main..@', 5);
@@ -2470,6 +2474,41 @@ test('operation layer: workspaceAdd drops an empty @ parent so no empty commit e
     ['feat: one'],
     'the session work sits directly on main with no empty commit in between',
   );
+});
+
+test('operation layer: workspaceAdd without parents starts on @- regardless of jj 0.48 revsets.workspace-add', async (t) => {
+  const fx = makeFixture(t, 'dsh-jj-workspace-default-parent');
+  await assertToolchain(fx.run, fx.root);
+  const repo = await initJjColocated(fx.run, fx.path('repo'));
+  await writeFixtureFile(fx, repo, 'base.txt', 'base');
+  await commitWorkingCopy(fx, repo, 'chore: base');
+  await mustRun(fx.run, ['jj', 'bookmark', 'set', 'main', '-r', '@-'], repo);
+  await writeFixtureFile(fx, repo, 'pre.txt', 'pre');
+  await commitWorkingCopy(fx, repo, 'feat: pre-isolation');
+  const expectedParent = (
+    await mustRun(fx.run, ['jj', 'log', '-r', '@-', '--no-graph', '-T', 'change_id'], repo)
+  ).stdout.trim();
+
+  // Force revsets.workspace-add=root() through JJ_CONFIG to simulate both jj 0.48's
+  // local-only default (heads(::@ & immutable()) == root()) and user overrides.
+  const cfgPath = join(fx.root, 'jj-workspace-add.toml');
+  await writeFixtureFile(fx, fx.root, 'jj-workspace-add.toml', '[revsets]\nworkspace-add = "root()"\n');
+  const calls: string[][] = [];
+  const runJj = createCommandRunJj(async (argv, options) => {
+    calls.push([...argv]);
+    return await fx.run(argv, { ...options, env: { ...options.env, JJ_CONFIG: cfgPath } });
+  }, resolveConfig({}));
+  const operations = new JjOperations({ runJj, config: {} });
+
+  const wsPath = join(fx.root, 'ws-default-parent');
+  await operations.workspaceAdd(repo, wsPath, 'default-parent', [], undefined, undefined);
+  const wsAddCall = calls.find((argv) => argv.includes('workspace') && argv.includes('add'));
+  assert.ok(wsAddCall !== undefined, 'jj workspace add ran');
+  const revFlagIndex = wsAddCall.indexOf('-r');
+  assert.equal(wsAddCall[revFlagIndex + 1], '@-', 'omitting parents passes explicit -r @- to jj');
+  const actualParent = (await operations.log(wsPath, '@-', 1))[0];
+  assert.equal(actualParent?.changeId, expectedParent, 'new workspace starts on @- instead of root()');
+  assert.equal(actualParent?.description, 'feat: pre-isolation');
 });
 
 test('operation layer: workspaceAdd refuses @ while the working copy still has uncommitted content', async (t) => {
