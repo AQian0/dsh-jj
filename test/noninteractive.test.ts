@@ -191,6 +191,11 @@ test('V4: probe argv carries each non-interactive flag exactly once', async (t) 
       1,
       `duplicate --color=never: ${argv.join(' ')}`,
     );
+    assert.equal(
+      argv.filter((token) => token === '--config=ui.log-word-wrap=false').length,
+      1,
+      `missing/duplicate --config=ui.log-word-wrap=false: ${argv.join(' ')}`,
+    );
     // `--version` needs no repository, so it carries no --ignore-working-copy.
     const expectedIgnore = argv.includes('--version') ? 0 : 1;
     assert.equal(
@@ -201,5 +206,46 @@ test('V4: probe argv carries each non-interactive flag exactly once', async (t) 
   }
   const workspaceList = jjCalls.find((argv) => argv.includes('workspace'));
   assert.ok(workspaceList !== undefined);
-  assert.deepEqual(workspaceList.slice(1, 5), ['--no-pager', '--color=never', '--ignore-working-copy', 'workspace']);
+  assert.deepEqual(workspaceList.slice(1, 6), [
+    '--no-pager',
+    '--color=never',
+    '--config=ui.log-word-wrap=false',
+    '--ignore-working-copy',
+    'workspace',
+  ]);
+});
+
+test('jj 0.48: ui.log-word-wrap=true in user config never wraps JSON templates or emits warnings', async (t) => {
+  const fx = makeFixture(t, 'dsh-jj-word-wrap');
+  await assertToolchain(fx.run, fx.root);
+  const repo = await initJjColocated(fx.run, fx.path('repo'));
+  const longDescription =
+    'feat(jj): keep single-line JSON templates intact even when user config enables ui.log-word-wrap across more than one hundred characters with spaces';
+  writeFileSync(join(repo, 'long.txt'), 'hello\n');
+  await mustRun(fx.run, ['jj', 'commit', '-m', longDescription], repo);
+
+  const cfgPath = join(fx.root, 'jj-word-wrap.toml');
+  writeFileSync(cfgPath, '[ui]\nlog-word-wrap = true\n');
+
+  const stderrLines: string[] = [];
+  const wrappedRun: RunCommand = async (argv, options) => {
+    const result = await fx.run(argv, { ...options, env: { ...options.env, JJ_CONFIG: cfgPath } });
+    if (result.stderr.trim().length > 0) stderrLines.push(result.stderr);
+    return result;
+  };
+  const operations = new JjOperations({ runJj: createCommandRunJj(wrappedRun, resolveConfig({})), config: {} });
+
+  const descriptor = await detectVcs(repo, wrappedRun);
+  assert.equal(descriptor.kind, 'jj-colocated');
+  assert.equal(descriptor.verified, true);
+
+  const logged = await operations.log(repo, '@-', 1);
+  assert.equal(logged[0]?.description, longDescription);
+
+  const status = await operations.status(repo, undefined, { details: true });
+  assert.equal(typeof status.change.changeId, 'string');
+  assert.ok(
+    !stderrLines.some((text) => text.includes('ui.log-word-wrap')),
+    `expected no ui.log-word-wrap warning, saw: ${stderrLines.join('\n')}`,
+  );
 });

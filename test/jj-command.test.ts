@@ -271,7 +271,7 @@ test('createRunJj: spawns the documented non-interactive command with bounded co
   assert.deepEqual(result, settled());
   assert.equal(fake.spawns.length, 1);
   const spec = fake.spawns[0].spec;
-  assert.deepEqual([...spec.argv], ['jj', '--no-pager', '--color=never', 'status']);
+  assert.deepEqual([...spec.argv], ['jj', '--no-pager', '--color=never', '--config=ui.log-word-wrap=false', 'status']);
   assert.equal(spec.cwd, '/repo');
   assert.equal(spec.stdio.stdin, 'ignore');
   assert.deepEqual(spec.stdio.stdout, { maxBytes: 262_144 });

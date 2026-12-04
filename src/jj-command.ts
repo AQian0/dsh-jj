@@ -5,9 +5,11 @@
  * `ctx.subprocess.spawn`, tests bind it to a real `node:child_process` runner.
  * Git is never used as a fallback for jj work.
  *
- * Non-interactive guarantees: `--no-pager --color=never` are always prepended,
- * `GIT_TERMINAL_PROMPT=0`/`NO_COLOR=1` are layered on the scrubbed parent
- * environment, stdin is `/dev/null`, and prompts cannot be answered.
+ * Non-interactive guarantees: `--no-pager --color=never --config=ui.log-word-wrap=false`
+ * are always prepended (preventing pagination, ANSI escapes, and JSON template line
+ * wrapping/warnings under jj 0.48+), `GIT_TERMINAL_PROMPT=0`/`NO_COLOR=1` are layered
+ * on the scrubbed parent environment, stdin is `/dev/null`, and prompts cannot be
+ * answered.
  *
  * @module dsh-jj/jj-command
  */
@@ -264,6 +266,9 @@ async function runSpawned(
   }
 }
 
+/** Global jj flags prepended to every invocation to keep output machine-parseable. */
+const JJ_GLOBAL_FLAGS = ['--no-pager', '--color=never', '--config=ui.log-word-wrap=false'] as const;
+
 /**
  * The real runner: `ctx.subprocess.spawn` with collected output, grace, and a
  * caller-owned timeout (contract §5.5). Shares the deadline/abort ladder with
@@ -275,7 +280,7 @@ async function runSpawned(
  */
 export function createRunJj(ctx: Context, config: ResolvedJjConfig): RunJj {
   return async (options: RunJjOptions): Promise<JjRunResult> => {
-    const argv = [options.jjCommand || config.jjCommand, '--no-pager', '--color=never', ...options.argv];
+    const argv = [options.jjCommand || config.jjCommand, ...JJ_GLOBAL_FLAGS, ...options.argv];
     return await runSpawned(ctx, config, options, argv, jjNonInteractiveEnv(options.env));
   };
 }
@@ -296,7 +301,7 @@ export function createRunJj(ctx: Context, config: ResolvedJjConfig): RunJj {
 function commandRun(run: RunCommand, config: ResolvedJjConfig, kind: 'jj' | 'git'): RunJj {
   return async (options: RunJjOptions): Promise<JjRunResult> => {
     const program = options.jjCommand || (kind === 'jj' ? config.jjCommand : config.gitCommand);
-    const prefix = kind === 'jj' ? ['--no-pager', '--color=never'] : [];
+    const prefix = kind === 'jj' ? JJ_GLOBAL_FLAGS : [];
     const result = await run([program, ...prefix, ...options.argv], {
       cwd: options.cwd,
       ...(options.signal !== undefined ? { signal: options.signal } : {}),

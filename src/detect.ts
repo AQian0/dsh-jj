@@ -66,9 +66,10 @@ export const GIT_PROBE_ENV: Readonly<Record<string, string>> = Object.freeze({
 });
 
 /**
- * Global jj options that keep a probe read-only. `--no-pager --color=never` are
- * prepended by the runner (`createRunJj` / `adaptRunner`), so they are not
- * repeated here (the 2026-10 verification flagged the duplicate).
+ * Global jj options that keep a probe read-only. `--no-pager --color=never
+ * --config=ui.log-word-wrap=false` are prepended by the runner (`createRunJj` /
+ * `adaptRunner`), so they are not repeated here (the 2026-10 verification
+ * flagged the duplicate).
  */
 const JJ_GLOBAL_ARGS = ['--ignore-working-copy'] as const;
 
@@ -493,7 +494,11 @@ export async function detectVcs(
   let gitCommand = 'git';
 
   if (typeof input === 'function') {
-    runJj = adaptRunner(input, jjCommand, timeoutMs, extraEnv, ['--no-pager', '--color=never']);
+    runJj = adaptRunner(input, jjCommand, timeoutMs, extraEnv, [
+      '--no-pager',
+      '--color=never',
+      '--config=ui.log-word-wrap=false',
+    ]);
     runGit = adaptRunner(input, gitCommand, timeoutMs, extraEnv);
     statKind = defaultStatKind;
   } else {
