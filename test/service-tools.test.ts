@@ -587,6 +587,69 @@ test('jj_bookmark_list hides the colocated @git mirror unless asked', async (t) 
   );
 });
 
+test('jj_bookmark_set surfaces stderr warnings when moving a bookmark backwards on jj 0.48+', async (t) => {
+  const { validateJsonSchemaValue } = await import('@deepseek-ai/dsh-tools');
+  const fx = makeFixture(t, 'dsh-jj-bookmark-backwards');
+  await assertToolchain(fx.run, fx.root);
+  const repo = await initJjColocated(fx.run, fx.path('repo'));
+  fx.cwd = repo;
+  await writeFixtureFile(fx, repo, 'a.txt', 'one');
+  await commitWorkingCopy(fx, repo, 'feat: one');
+  const firstCommit = (
+    await mustRun(fx.run, ['jj', 'log', '-r', '@-', '--no-graph', '-T', 'commit_id'], repo)
+  ).stdout.trim();
+  await writeFixtureFile(fx, repo, 'b.txt', 'two');
+  await commitWorkingCopy(fx, repo, 'feat: two');
+  const secondCommit = (
+    await mustRun(fx.run, ['jj', 'log', '-r', '@-', '--no-graph', '-T', 'commit_id'], repo)
+  ).stdout.trim();
+
+  const { runJj } = recordingRunner(fx);
+  const operations = new JjOperations({ runJj, config: {} });
+  const definitions = definitionsByName(
+    jjToolDefinitions({ ...toolContext(fx, toolService(fx, operations)), cwdFor: async () => repo }),
+  );
+  const setTool = definitions.get('jj_bookmark_set')!;
+
+  const created = (await setTool.execute({ name: 'feature', revset: secondCommit }, fakeExec())) as Record<
+    string,
+    unknown
+  >;
+  assert.deepEqual(validateJsonSchemaValue(setTool.output.schema, created), [], `output: ${JSON.stringify(created)}`);
+  assert.equal(created['moved'], false);
+  assert.equal(created['target'], secondCommit);
+  assert.equal(created['warnings'], undefined, 'creating a bookmark on a non-empty commit emits no warning');
+
+  const movedBack = (await setTool.execute({ name: 'feature', revset: firstCommit }, fakeExec())) as Record<
+    string,
+    unknown
+  >;
+  assert.deepEqual(
+    validateJsonSchemaValue(setTool.output.schema, movedBack),
+    [],
+    `output: ${JSON.stringify(movedBack)}`,
+  );
+  assert.equal(movedBack['moved'], true);
+  assert.equal(movedBack['target'], firstCommit);
+  const warnings = movedBack['warnings'] as string[] | undefined;
+  assert.ok(
+    Array.isArray(warnings) && warnings.some((line) => /backwards or sideways/i.test(line)),
+    `expected backwards-move warning in tool output, got: ${JSON.stringify(movedBack)}`,
+  );
+
+  // Explicit allowBackwards: true remains accepted (no-op on jj 0.48+, required on jj < 0.48).
+  const movedForward = (await setTool.execute(
+    { name: 'feature', revset: secondCommit, allowBackwards: true },
+    fakeExec(),
+  )) as Record<string, unknown>;
+  assert.deepEqual(
+    validateJsonSchemaValue(setTool.output.schema, movedForward),
+    [],
+    `output: ${JSON.stringify(movedForward)}`,
+  );
+  assert.equal(movedForward['target'], secondCommit);
+});
+
 test('registerJjTools registers and disposes every tool', async (t) => {
   const fx = makeFixture(t, 'dsh-jj-tools-register');
   const repo = await initJjColocated(fx.run, fx.path('repo'));

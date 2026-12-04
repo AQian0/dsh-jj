@@ -341,6 +341,12 @@ export interface JjHandoffBookmark {
   readonly moved: boolean;
 }
 
+/** Result of {@link JjOperations.bookmarkSet}. */
+export interface JjBookmarkSetResult extends JjHandoffBookmark {
+  /** Non-fatal jj warnings (for example moving a bookmark backwards/sideways on jj 0.48+ or pointing at an empty revision). */
+  readonly warnings?: readonly string[];
+}
+
 /** Result of {@link JjOperations.handoff}: everything the model needs to report or finish. */
 export interface JjHandoffResult {
   readonly fetch: JjFetchResult;
@@ -1442,6 +1448,11 @@ export class JjOperations {
   /**
    * `jj bookmark set <name> -r <revset> [--allow-backwards]`, then read the target back.
    *
+   * On jj 0.48+, `jj bookmark set` moves bookmarks backwards or sideways by default with
+   * a stderr warning and treats `--allow-backwards` as a hidden no-op; passing the flag
+   * only when `allowBackwards` is true preserves compatibility with jj < 0.48 while
+   * surfacing jj's stderr warnings in `warnings`.
+   *
    * @param knownTargetCommitId - commit id the revset is known to resolve to (the
    *   hand-off passes the tip commit id of the change it just read). When supplied,
    *   the read-back `jj bookmark list` is skipped: a zero exit from
@@ -1459,7 +1470,7 @@ export class JjOperations {
     signal?: AbortSignal,
     knownTargetCommitId?: string,
     existingTarget?: string | null,
-  ): Promise<{ name: string; target: string; moved: boolean }> {
+  ): Promise<JjBookmarkSetResult> {
     assertBookmarkName(name);
     // A caller that already listed the bookmarks passes what it knows in, so the
     // pre-set inspection and the post-set read-back only run when it is unknown.
@@ -1469,12 +1480,13 @@ export class JjOperations {
         : existingTarget !== null;
     const argv = ['bookmark', 'set', name, '-r', revset];
     if (allowBackwards) argv.push('--allow-backwards');
-    await this.run(cwd, argv, signal);
+    const result = await this.run(cwd, argv, signal);
+    const warnings = stderrWarnings(result.stderr);
     const target =
       knownTargetCommitId ??
       (await this.bookmarkList(cwd, false, signal)).find((bookmark) => bookmark.name === name)?.target ??
       '';
-    return { name, target, moved: existing };
+    return { name, target, moved: existing, ...(warnings.length > 0 ? { warnings } : {}) };
   }
 
   /**
@@ -1973,16 +1985,17 @@ export class JjOperations {
           };
         }
       }
+      const set = await this.bookmarkSet(
+        cwd,
+        name,
+        tip.changeId,
+        false,
+        signal,
+        tip.commitId,
+        existing === undefined ? null : existing.target,
+      );
       return {
-        bookmark: await this.bookmarkSet(
-          cwd,
-          name,
-          tip.changeId,
-          false,
-          signal,
-          tip.commitId,
-          existing === undefined ? null : existing.target,
-        ),
+        bookmark: { name: set.name, target: set.target, moved: set.moved },
       };
     } catch (error) {
       // The rebase already happened: a failed bookmark move must not turn the whole

@@ -56,7 +56,7 @@ export const JJ_EQUIVALENCE = Object.freeze({
   worktreeRemove:
     'jj_workspace_cleanup for a temporary workspace this session created with jj_workspace_add; otherwise the user runs `jj workspace forget <name>`',
   branchCreate: 'jj bookmark create <name> -r @',
-  branchForce: 'jj bookmark set <name> -r <r> --allow-backwards',
+  branchForce: 'jj bookmark set <name> -r <r>',
   bookmark: 'jj bookmark create/set/delete <name> -r <revset>',
   push: 'jj git push -b <bookmark>',
   fetch: 'jj git fetch',

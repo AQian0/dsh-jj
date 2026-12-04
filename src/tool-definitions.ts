@@ -1351,13 +1351,14 @@ export function jjToolDefinitions(context: ToolContext): ToolDefinition[] {
     defineTool({
       name: 'jj_bookmark_set',
       description:
-        "Create or move a Jujutsu (jj) bookmark to a revision. This is jj, not git: a bookmark is jj's named pointer with its own move rules, not a git branch. jj refuses backward or sideways moves unless explicitly allowed, because that usually means the wrong revision was selected.",
+        "Create or move a Jujutsu (jj) bookmark to a revision. This is jj, not git: a bookmark is jj's named pointer, not a git branch. On jj 0.48+ backward or sideways moves succeed with a warning (reported in `warnings`); on older jj versions pass `allowBackwards: true` when intentionally moving a bookmark to an ancestor or unrelated revision.",
       parameters: {
         name: { type: 'string', description: "Bookmark name; must not contain whitespace or '@'.", required: true },
         revset: { type: 'string', description: "jj revset the bookmark should point at; defaults to '@'." },
         allowBackwards: {
           type: 'boolean',
-          description: 'Permit moving the bookmark to an ancestor or unrelated revision.',
+          description:
+            'Permit moving the bookmark to an ancestor or unrelated revision (needed on jj < 0.48; deprecated no-op on jj 0.48+).',
         },
       },
       output: {
@@ -1369,6 +1370,7 @@ export function jjToolDefinitions(context: ToolContext): ToolDefinition[] {
             name: { type: 'string', required: true },
             target: { type: 'string', required: true },
             moved: { type: 'boolean', required: true },
+            warnings: { type: 'array', items: { type: 'string' } },
           },
         },
         render: (_args, value) => textRender(value),
@@ -1382,7 +1384,12 @@ export function jjToolDefinitions(context: ToolContext): ToolDefinition[] {
           args.allowBackwards ?? false,
           exec.signal,
         );
-        return result;
+        return {
+          name: result.name,
+          target: result.target,
+          moved: result.moved,
+          ...(result.warnings !== undefined && result.warnings.length > 0 ? { warnings: [...result.warnings] } : {}),
+        };
       },
     }),
 

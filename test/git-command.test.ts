@@ -129,7 +129,7 @@ test('key equivalence lines match contract §8.6', () => {
   assert.match(gitEquivalence(only('git worktree remove ../wt')), /jj workspace forget <name>/);
   assert.match(gitEquivalence(only('git worktree remove ../wt')), /user/);
   assert.match(gitEquivalence(only('git branch feature')), /jj bookmark create <name> -r @/);
-  assert.match(gitEquivalence(only('git branch -f main HEAD')), /jj bookmark set <name> -r <r> --allow-backwards/);
+  assert.match(gitEquivalence(only('git branch -f main HEAD')), /jj bookmark set <name> -r <r>/);
   assert.match(gitEquivalence(only('git push')), /jj git push -b <bookmark>/);
   assert.match(gitEquivalence(only('git fetch')), /jj git fetch/);
   assert.match(gitEquivalence(only('git pull')), /jj git fetch && jj rebase -d <bookmark>@origin/);
