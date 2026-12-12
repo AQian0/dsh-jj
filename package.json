@@ -107,19 +107,23 @@
     "test": "vp run check && vp run typecheck && vp test"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-session-projection": "0.2.1-rc.5",
+    "@deepseek-ai/dsh-session-data": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-projection": "0.3.0-rc.1",
     "@types/node": "26.6.5",
     "@vitest/coverage-v8": "5.0.5",
     "typescript": "7.0.2",
     "vite-plus": "1.4.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.0.5",
-    "@deepseek-ai/dsh-subprocess": "^0.2.1-rc.2",
-    "@deepseek-ai/dsh-tools": "^0.2.1-rc.2",
-    "@deepseek-ai/dsh-working-directory": "^0.2.1-rc.2",
-    "@deepseek-ai/dsh-workspace-changes": "^0.2.1-rc.2",
-    "@deepseek-ai/schemastery": "~3.18.5"
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-subprocess": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-working-directory": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-workspace-changes": "^0.3.0-rc.1",
+    "@deepseek-ai/schemastery": "~3.20.0"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.1"
   },
   "packageManager": "pnpm@12.16.1",
   "dsh": {
@@ -130,7 +134,11 @@
       "platform": "web",
       "inject": [
         "@deepseek-ai/dsh-client-locale",
-        "@deepseek-ai/dsh-client-ui-sidebar-right"
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-session-status"
+      ],
+      "external": [
+        "@deepseek-ai/dsh-client-ui-primitives/client"
       ]
     }
   }

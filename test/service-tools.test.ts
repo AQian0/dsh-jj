@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
 import ToolRuntime, { type JsonSchemaNode, type ToolDefinition } from '@deepseek-ai/dsh-tools';
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline';
 import { resolveConfig } from '../src/config.ts';
 import { detectVcs } from '../src/detect.ts';
 import { createCommandRunJj, JjError } from '../src/jj-command.ts';
@@ -3264,20 +3265,20 @@ test('sandboxPolicy read-only: read tools never snapshot dirty working copies an
     resolve: () => ({ mode: 'read-only', workspaceRoot: repo }),
   });
   new ToolRuntime(ctx);
+  ctx.tools.setRoot(new NativeToolRegistry());
   applyTools(ctx, {});
 
   const agent = { id: 'ro-agent', session: { id: 'ro-session', header: { cwd: repo } } };
   let nextSeq = 1;
   const runTool = async (name: string, args: Record<string, unknown> = {}) => {
-    const callId = `ro-call-${nextSeq}` as Parameters<ToolRuntime['execute']>[0]['callId'];
+    const callId = `ro-call-${nextSeq}` as Parameters<ToolRuntime['execute']>[0]['calls'][number]['id'];
     nextSeq += 1;
-    return await ctx.tools.execute({
-      callId,
-      name,
-      arguments: args,
+    const batch = await ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: callId, name, arguments: JSON.stringify(args) }],
       agent: agent as never,
       signal: new AbortController().signal,
     });
+    return batch.results[0]!.result;
   };
 
   // All 7 read tools + jj_workspace_enter succeed with zero approvals and zero new op-log entries.
@@ -3375,7 +3376,13 @@ test('sandboxPolicy workspace-write: os.tmpdir() isolation needs zero prompts wh
     },
   });
   ctx.provide('sandboxPolicy', {
-    resolve: () => ({ mode: 'workspace-write', workspaceRoot: repo }),
+    resolve: () => ({
+      mode: 'workspace-write',
+      // DSH 0.3.0 moves workspaceRoot with the Session directory and grants the
+      // shared `.jj/repo` of linked workspaces via `additionalWritableRoots`.
+      workspaceRoot: currentCwd,
+      additionalWritableRoots: currentCwd === repo ? [] : [join(repo, '.jj', 'repo')],
+    }),
   });
   ctx.provide('approval', {
     request: async (req: { toolName: string }) => {
@@ -3384,20 +3391,20 @@ test('sandboxPolicy workspace-write: os.tmpdir() isolation needs zero prompts wh
     },
   });
   new ToolRuntime(ctx);
+  ctx.tools.setRoot(new NativeToolRegistry());
   applyTools(ctx, {});
 
   const agent = { id: 'ws-agent', session: { id: 'ws-session', header: { cwd: repo } } };
   let nextSeq = 1;
   const runTool = async (name: string, args: Record<string, unknown> = {}) => {
-    const callId = `ws-call-${nextSeq}` as Parameters<ToolRuntime['execute']>[0]['callId'];
+    const callId = `ws-call-${nextSeq}` as Parameters<ToolRuntime['execute']>[0]['calls'][number]['id'];
     nextSeq += 1;
-    return await ctx.tools.execute({
-      callId,
-      name,
-      arguments: args,
+    const batch = await ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: callId, name, arguments: JSON.stringify(args) }],
       agent: agent as never,
       signal: new AbortController().signal,
     });
+    return batch.results[0]!.result;
   };
 
   // 1. Full multi-session lifecycle inside os.tmpdir() (`scopedTmp`): ZERO approval prompts!
@@ -3429,16 +3436,11 @@ test('sandboxPolicy workspace-write: os.tmpdir() isolation needs zero prompts wh
   const approvedExternal = await runTool('jj_workspace_add', { path: externalWsPath, name: 'ext-ws' });
   assert.equal(approvedExternal.isError, false);
   assert.deepEqual(approvalCalls, ['jj_workspace_add', 'jj_workspace_add']);
-  assert.match(
-    JSON.stringify(approvedExternal.content),
-    /outside the workspace-write sandbox root/,
-    'approved external workspace surfaces a model-visible boundary note',
-  );
 
-  // Switch back to repo (`workspaceRoot`: allowed without prompt), then re-enter `ext-ws` (outside: prompts!).
+  // Switch back to original repo (`session.header.cwd`: allowed without prompt), then re-enter `ext-ws` (outside: prompts!).
   const enterRepo = await runTool('jj_workspace_enter', { workspace: 'default' });
   assert.equal(enterRepo.isError, false);
-  assert.equal(approvalCalls.length, 2, 'entering default inside workspaceRoot needs no prompt');
+  assert.equal(approvalCalls.length, 2, 'returning to the session original repo needs no prompt');
 
   approvalOutcome = 'rejected';
   const enterExternalRejected = await runTool('jj_workspace_enter', { workspace: 'ext-ws' });

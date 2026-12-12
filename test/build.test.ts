@@ -85,6 +85,7 @@ interface PackageManifest {
   readonly types?: string;
   readonly exports?: Readonly<Record<string, unknown>>;
   readonly files?: readonly string[];
+  readonly engines?: Readonly<Record<string, string>>;
   readonly peerDependencies?: Readonly<Record<string, string>>;
   readonly devDependencies?: Readonly<Record<string, string>>;
   readonly scripts?: Readonly<Record<string, string>>;
@@ -372,21 +373,27 @@ test('the release workflow validates every published entry and locale', () => {
   assert.doesNotMatch(workflow, /'src\//, 'release.yml must not expect raw TypeScript sources in the tarball');
 });
 
-test('DSH peer ranges admit later 0.2.x releases instead of pinning one runtime', () => {
+test('engines.dsh and DSH peer ranges lock the 0.3.x line instead of pinning one runtime', () => {
   const manifest = readPackageManifest();
+  const engineDsh = manifest.engines?.dsh ?? '';
+  // In SemVer 0.y.z, `^0.3.0-rc.1` locks the second number (`>=0.3.0-rc.1 <0.4.0-0`),
+  // admitting 0.3.x patch/prerelease updates while rejecting 0.4.0+.
+  assert.match(
+    engineDsh,
+    /^\^0\.3\.\d+(?:-[0-9A-Za-z.-]+)?$/,
+    `engines.dsh must declare a 0.3.x caret range, got ${JSON.stringify(engineDsh)}`,
+  );
   const dshPeers = Object.entries(manifest.peerDependencies ?? {}).filter(
     ([name]) => name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-'),
   );
   assert.ok(dshPeers.length > 0, 'the manifest must state its DSH runtime requirement');
   for (const [name, range] of dshPeers) {
-    // DSH matches the running version against each peer range, so an exact pin rejects every
-    // later 0.2.x release. A caret range keeps patch/prerelease updates compatible while still
-    // rejecting the next minor line, whose plugin-facing APIs may change incompatibly.
     assert.match(
       range,
-      /^\^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/,
-      `${name} must declare a caret range so later DSH patch releases stay compatible, got ${JSON.stringify(range)}`,
+      /^\^0\.3\.\d+(?:-[0-9A-Za-z.-]+)?$/,
+      `${name} must declare a 0.3.x caret range matching engines.dsh, got ${JSON.stringify(range)}`,
     );
+    assert.equal(range, engineDsh, `${name} peer range (${range}) must stay aligned with engines.dsh (${engineDsh})`);
   }
 });
 
@@ -403,6 +410,7 @@ test('pnpm and Vite+ are wired as the repository toolchain', () => {
     '@vitest/coverage-v8',
     'typescript',
     '@types/node',
+    '@deepseek-ai/dsh-session-data',
     '@deepseek-ai/dsh-session-projection',
   ]) {
     assert.ok((devDependencies[name] ?? '').length > 0, `package.json devDependencies is missing ${name}`);
@@ -733,14 +741,14 @@ test('the client bundle is a classic script that registers a lazy sidebar tab', 
   };
   const clientModule = loaded.factory((id) => {
     if (id === 'react') return reactStub;
-    if (id === '@deepseek-ai/dsh-client-ui-primitives') return primitivesStub;
+    if (id === '@deepseek-ai/dsh-client-ui-primitives/client') return primitivesStub;
     throw new Error(`unexpected host module request: ${id}`);
   });
   assert.equal(typeof clientModule.apply, 'function', 'the client module exposes apply');
   assert.deepEqual(
     [...(clientModule.inject as readonly string[])],
-    ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs'],
-    'the tab registry is a separate service and must be injected explicitly',
+    ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'uiSession.sessionStatus'],
+    'the tab registry and session-status service must be injected explicitly',
   );
 
   // The tab registration goes through the public sidebar-right API and tolerates a host
@@ -845,6 +853,39 @@ test('the client bundle is a classic script that registers a lazy sidebar tab', 
   const treeText = JSON.stringify(tree.props);
   assert.match(treeText, /Jujutsu 状态/, 'the body header uses the localized title');
   assert.match(treeText, /刷新/, 'the refresh control is localized');
+
+  // Working-directory selector follows DSH 0.3.0 projections first, falling back to header cwd.
+  let capturedSelector: ((state: unknown) => unknown) | undefined;
+  body({
+    sessionId: 'session-1',
+    useSessions: (selector: (state: unknown) => unknown) => {
+      capturedSelector = selector;
+      return undefined;
+    },
+    useSessionStatus: () => false,
+    t: zhT,
+  });
+  assert.ok(capturedSelector !== undefined, 'JjPanelBody must query useSessions with a selector');
+  assert.equal(
+    capturedSelector({
+      projectionsBySession: { 'session-1': { values: { workingDirectory: '/tmp/ws-live' } } },
+      byId: { 'session-1': { cwd: '/repo', projectionValues: { workingDirectory: '/tmp/ws-summary' } } },
+    }),
+    '/tmp/ws-live',
+    'live projectionsBySession.workingDirectory takes precedence over summary/header cwd',
+  );
+  assert.equal(
+    capturedSelector({
+      byId: { 'session-1': { cwd: '/repo', projectionValues: { workingDirectory: '/tmp/ws-summary' } } },
+    }),
+    '/tmp/ws-summary',
+    'summary projectionValues.workingDirectory takes precedence over header cwd',
+  );
+  assert.equal(
+    capturedSelector({ byId: { 'session-1': { cwd: '/repo' } } }),
+    '/repo',
+    'falls back to header cwd when no workingDirectory projection is present',
+  );
   const title = slots[1]?.component as (props: Record<string, unknown>) => FakeElement;
   const zhTitleEl = title({ t: zhT });
   assert.equal(zhTitleEl.props['className'], 'dshjj-tab-title');
@@ -1219,14 +1260,16 @@ test('the runtime entry forwards live top-level sessions into the multi-session 
   /**
    * Apply the runtime entry with fake systemPrompt/workingDirectory/agents services.
    *
-   * `turnState` fakes the host's `sessionProjections.stateOf(session, 'turnBoundary')`
-   * activity read: `{openTurnStartSeq: null}` is an idle session, a sequence number is an
-   * open turn; omitting the map fakes an older host without the projection (unknown).
+   * `turnState` fakes DSH 0.3.0's `agents.turnBoundaryOf(session)` activity read
+   * (or legacy `sessionProjections.stateOf(session, 'turnBoundary')` when `legacy` is set):
+   * `{openTurnStartSeq: null}` is an idle session, a sequence number is an open turn;
+   * omitting the map fakes a host without activity reporting (unknown).
    */
   const applyWith = (
     config: Parameters<typeof runtimeEntry.apply>[1],
     roots: ReadonlyArray<{ readonly session: unknown }>,
     turnState?: ReadonlyMap<unknown, unknown> | ((session: unknown) => unknown),
+    options: { readonly legacy?: boolean } = {},
   ): string => {
     const captured: CapturedPromptContext[] = [];
     const ctx = new Context();
@@ -1240,17 +1283,30 @@ test('the runtime entry forwards live top-level sessions into the multi-session 
     });
     ctx.provide('workingDirectory');
     ctx.set('workingDirectory', { get: () => repo });
-    if (roots.length > 0) {
+    if (options.legacy) {
+      if (roots.length > 0) {
+        ctx.provide('agents');
+        ctx.set('agents', { roots: () => roots });
+      }
+      if (turnState !== undefined) {
+        ctx.provide('sessionProjections');
+        ctx.set('sessionProjections', {
+          stateOf: (session: unknown, key: string) => {
+            assert.equal(key, 'turnBoundary', 'the legacy fallback must read turnBoundary');
+            return typeof turnState === 'function' ? turnState(session) : turnState.get(session);
+          },
+        });
+      }
+    } else if (roots.length > 0 || turnState !== undefined) {
       ctx.provide('agents');
-      ctx.set('agents', { roots: () => roots });
-    }
-    if (turnState !== undefined) {
-      ctx.provide('sessionProjections');
-      ctx.set('sessionProjections', {
-        stateOf: (session: unknown, key: string) => {
-          assert.equal(key, 'turnBoundary', 'the activity read must use the agent-loop projection');
-          return typeof turnState === 'function' ? turnState(session) : turnState.get(session);
-        },
+      ctx.set('agents', {
+        list: () => roots,
+        ...(turnState !== undefined
+          ? {
+              turnBoundaryOf: (session: unknown) =>
+                typeof turnState === 'function' ? turnState(session) : turnState.get(session),
+            }
+          : {}),
       });
     }
     runtimeEntry.apply(ctx, config);
@@ -1259,14 +1315,24 @@ test('the runtime entry forwards live top-level sessions into the multi-session 
 
   const current = { id: 'apply-current' };
   const peer = { id: 'apply-peer' };
+  const childSubagent = { id: 'apply-subagent', header: { origin: 'subagent', delegationDepth: 1 } };
   const activeTurn = new Map<unknown, unknown>([
     [current, { openTurnStartSeq: 1 }],
     [peer, { openTurnStartSeq: 5 }],
+    [childSubagent, { openTurnStartSeq: 7 }],
   ]);
   const parallel = applyWith({}, [{ session: current }, { session: peer }], activeTurn);
   assert.match(parallel, /Parallel sessions: another DSH session is running in this Jujutsu working copy/);
   assert.match(parallel, /jj_workspace_add/);
   assert.match(parallel, /standard rebase hand-off/);
+
+  // A running subagent in `agents.list()` is excluded from top-level parallel peers.
+  const onlySubagentPeer = applyWith({}, [{ session: current }, { session: childSubagent }], activeTurn);
+  assert.ok(!onlySubagentPeer.includes('Parallel sessions'), 'delegated subagents must not trigger parallel isolation');
+
+  // Legacy host doubles exposing `agents.roots()` + `sessionProjections.stateOf` stay supported.
+  const legacyParallel = applyWith({}, [{ session: current }, { session: peer }], activeTurn, { legacy: true });
+  assert.match(legacyParallel, /Parallel sessions/);
 
   const idleTurn = new Map<unknown, unknown>([
     [current, { openTurnStartSeq: 1 }],
@@ -1341,9 +1407,10 @@ test('runtime heartbeats deduplicate in-process peers, flip idle on turn/end, an
   ctx.provide('workingDirectory');
   ctx.set('workingDirectory', { get: (session: unknown) => cwdBySession.get(session) });
   ctx.provide('agents');
-  ctx.set('agents', { roots: () => [{ session: sessionA }, { session: sessionB }] });
-  ctx.provide('sessionProjections');
-  ctx.set('sessionProjections', { stateOf: (session: unknown) => turnState.get(session) });
+  ctx.set('agents', {
+    list: () => [{ session: sessionA }, { session: sessionB }, { session: subagent }],
+    turnBoundaryOf: (session: unknown) => turnState.get(session),
+  });
   ctx.provide('sandboxPolicy');
   ctx.set('sandboxPolicy', { resolve: () => ({ mode: sandboxMode, workspaceRoot: repo }) });
   runtimeEntry.apply(ctx, {});
@@ -1390,9 +1457,10 @@ test('runtime heartbeats deduplicate in-process peers, flip idle on turn/end, an
   otherCtx.set('workingDirectory', { get: () => repo });
   const remoteSession = { id: 'hb-remote' };
   otherCtx.provide('agents');
-  otherCtx.set('agents', { roots: () => [{ session: remoteSession }] });
-  otherCtx.provide('sessionProjections');
-  otherCtx.set('sessionProjections', { stateOf: () => ({ openTurnStartSeq: 1 }) });
+  otherCtx.set('agents', {
+    list: () => [{ session: remoteSession }],
+    turnBoundaryOf: () => ({ openTurnStartSeq: 1 }),
+  });
   // Ensure `sessionB` also finishes its turn first so both earlier turns are idle on disk.
   (ctx as unknown as { emit: (event: string, ...args: unknown[]) => void }).emit('session/event', sessionB, {
     type: 'turn/end',
@@ -1412,7 +1480,7 @@ test('runtime heartbeats deduplicate in-process peers, flip idle on turn/end, an
   // 5. Moving a tracked session outside any jj repository removes its old heartbeat;
   // disposing a session removes its heartbeat immediately.
   (ctx as unknown as { emit: (event: string, ...args: unknown[]) => void }).emit('session/event', sessionA, {
-    type: 'working-directory/change',
+    type: 'workspace-root/change',
     data: { cwd: outside },
   });
   assert.equal(existsSync(peerHbFile), false, 'leaving the jj repository clears the old heartbeat');
@@ -1434,7 +1502,10 @@ test('runtime heartbeats deduplicate in-process peers, flip idle on turn/end, an
   sandboxMode = 'read-only';
   const readOnlySession = { id: 'hb-readonly' };
   cwdBySession.set(readOnlySession, repo);
-  ctx.set('agents', { roots: () => [{ session: readOnlySession }] });
+  ctx.set('agents', {
+    list: () => [{ session: readOnlySession }],
+    turnBoundaryOf: () => ({ openTurnStartSeq: 1 }),
+  });
   captured[0]?.text({ agent: { session: readOnlySession } });
   assert.equal(
     existsSync(sessionHeartbeatPath(jjRepoPath, readOnlySession.id)),
@@ -1444,6 +1515,75 @@ test('runtime heartbeats deduplicate in-process peers, flip idle on turn/end, an
   assert.ok(
     readdirSync(join(jjRepoPath, SESSION_HEARTBEAT_DIR)).includes('hb-expired.json'),
     'read-only mode must not delete expired heartbeat files',
+  );
+});
+
+test('runtime grants writable roots for linked jj workspaces of the original repo and rejects forged pointers', async (t) => {
+  const fx = makeFixture(t, 'dsh-jj-linked-grants');
+  const repo = await initJjColocated(fx.run, fx.path('repo'));
+  const otherRepo = await initJjColocated(fx.run, fx.path('other-repo'));
+  const sibling = fx.path('sibling-ws');
+  await mustRun(fx.run, ['jj', 'workspace', 'add', sibling, '--name', 'sibling'], repo);
+  const otherSibling = fx.path('other-sibling-ws');
+  await mustRun(fx.run, ['jj', 'workspace', 'add', otherSibling, '--name', 'other-sibling'], otherRepo);
+
+  const { Context } = await import('@deepseek-ai/cordis');
+  const runtimeEntry = await import('@aqian0/dsh-jj');
+  const activeGrants = new Map<unknown, Set<string>>();
+  let disposedCalls = 0;
+
+  const ctx = new Context();
+  const session = { id: 'grant-session', header: { cwd: repo } };
+  let currentCwd = repo;
+  ctx.provide('workingDirectory');
+  ctx.set('workingDirectory', { get: () => currentCwd });
+  ctx.provide('sandboxPolicy');
+  ctx.set('sandboxPolicy', {
+    resolve: () => ({ mode: 'workspace-write', workspaceRoot: currentCwd }),
+    registerWritableRoot: (targetSession: unknown, dir: string) => {
+      let set = activeGrants.get(targetSession);
+      if (set === undefined) {
+        set = new Set();
+        activeGrants.set(targetSession, set);
+      }
+      set.add(dir);
+      return () => {
+        disposedCalls += 1;
+        activeGrants.get(targetSession)?.delete(dir);
+      };
+    },
+  });
+  runtimeEntry.apply(ctx, {});
+
+  const emit = (event: string, ...args: unknown[]) =>
+    (ctx as unknown as { emit: (name: string, ...payload: unknown[]) => void }).emit(event, ...args);
+
+  // Moving into a linked workspace of the SAME repository grants `.jj/repo` (and colocated `.git`).
+  currentCwd = sibling;
+  emit('session/event', session, { type: 'workspace-root/change', data: { cwd: sibling } });
+  const granted = [...(activeGrants.get(session) ?? [])];
+  assert.ok(
+    granted.some((dir) => dir.endsWith('/.jj/repo')),
+    `linked jj workspace must grant shared .jj/repo, got: ${JSON.stringify(granted)}`,
+  );
+  assert.ok(
+    granted.some((dir) => dir.endsWith('/.git')),
+    `colocated linked jj workspace must grant shared .git, got: ${JSON.stringify(granted)}`,
+  );
+
+  // Returning to the main repo releases those grants.
+  currentCwd = repo;
+  emit('session/event', session, { type: 'workspace-root/change', data: { cwd: repo } });
+  assert.deepEqual([...(activeGrants.get(session) ?? [])], [], 'returning to main repo must release grants');
+  assert.ok(disposedCalls >= 2, 'grant disposers must be invoked on release');
+
+  // Anti-forgery: a linked workspace pointing to a DIFFERENT repo than `session.header.cwd` receives NO grant.
+  currentCwd = otherSibling;
+  emit('session/event', session, { type: 'workspace-root/change', data: { cwd: otherSibling } });
+  assert.deepEqual(
+    [...(activeGrants.get(session) ?? [])],
+    [],
+    'a linked workspace pointing to an unrelated repo must never receive writable-root grants',
   );
 });
 
