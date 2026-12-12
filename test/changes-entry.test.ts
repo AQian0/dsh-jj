@@ -748,3 +748,89 @@ test('an existing provider is left alone instead of failing the profile', async 
   await entry.apply(ctx, {});
   assert.equal(ctx.get('workspaceChanges', false), existing, 'the other provider must keep ownership');
 });
+
+test('workspace-root/change retargets jj change recording to the new workspace directory', async (t) => {
+  const fx = makeFixture(t, 'dsh-jj-changes-entry-move');
+  const repo = await initJjNative(fx.run, fx.path('repo'));
+  writeFileSync(join(repo, 'base.txt'), 'base\n');
+  await mustRun(fx.run, ['jj', 'describe', '-m', 'init'], repo);
+  await mustRun(fx.run, ['jj', 'new'], repo);
+  const sibling = fx.path('sibling');
+  await mustRun(fx.run, ['jj', 'workspace', 'add', sibling, '--name', 'sibling'], repo);
+
+  const harness = await mountHost(repo, writeJjConfig(fx.root));
+  // DSH 0.3.0 records Host directory moves as `workspace-root/change`.
+  harness.send('workspace-root/change', { cwd: sibling });
+
+  harness.send('turn/start', { turn: 1 });
+  await waterfall(harness.ctx, 'tools/pre-execute', { agent: { session: harness.session } }, () =>
+    Promise.resolve({ kind: 'allow' }),
+  );
+  writeFileSync(join(sibling, 'moved.txt'), 'in sibling\n');
+  harness.send('tool/result', { turn: 1, step: 1 });
+  await dispatchSerial(harness.ctx, 'agent/turn-stopping', { agent: { session: harness.session }, turn: 1 });
+  harness.send('turn/end', { turn: 1 });
+  await tick();
+
+  assert.equal(harness.changeEvents.length, 1, 'moved workspace must still emit workspace/changes');
+  const summary = harness.summary(harness.changeEvents[0]!.seq);
+  assert.ok(summary !== undefined, 'moved workspace summary is served');
+  assert.ok(
+    summary.files.some((file) => file.path.endsWith('moved.txt')),
+    `summary must record edits in the new workspace, got: ${JSON.stringify(summary.files)}`,
+  );
+});
+
+test('initial turn prefers live workingDirectory.get over header.cwd and skips barrier for remote exec hosts', async (t) => {
+  const fx = makeFixture(t, 'dsh-jj-changes-entry-wd');
+  const repo = await initJjNative(fx.run, fx.path('repo'));
+  writeFileSync(join(repo, 'base.txt'), 'base\n');
+  await mustRun(fx.run, ['jj', 'describe', '-m', 'init'], repo);
+  await mustRun(fx.run, ['jj', 'new'], repo);
+  const sibling = fx.path('sibling');
+  await mustRun(fx.run, ['jj', 'workspace', 'add', sibling, '--name', 'sibling'], repo);
+
+  const entry = await import('../src/changes.ts');
+  const ctx = new Context();
+  const jjConfig = writeJjConfig(fx.root);
+  provide(ctx, 'subprocess', createFakeSubprocess({ JJ_CONFIG: jjConfig }));
+  provide(ctx, 'fs', { processPath: (target: unknown) => String(target) });
+  provide(ctx, 'workingDirectory', { get: () => sibling });
+  provideJjRuntime(ctx);
+  await entry.apply(ctx, {});
+  const service = ctx.get('workspaceChanges', false) as WorkspaceChangesLike;
+  const events: Array<{ type: string; seq: number; data: unknown }> = [];
+  let seq = 0;
+  const session: FakeSession = {
+    id: 'resumed-session',
+    header: { cwd: repo, origin: 'user', delegationDepth: 0 },
+    append(type: string, data: unknown) {
+      const event = { type, seq: ++seq, data };
+      events.push(event);
+      emit(ctx, 'session/event', session, event);
+      return event;
+    },
+  };
+
+  // Non-local exec host call skips local recorder barrier without failing.
+  const remoteDecision = await waterfall(
+    ctx,
+    'tools/pre-execute',
+    { agent: { session }, host: { id: 'ssh-box', cwd: '/remote' } },
+    () => Promise.resolve({ kind: 'allow' }),
+  );
+  assert.deepEqual(remoteDecision, { kind: 'allow' });
+
+  session.append('turn/start', { turn: 1 });
+  await waterfall(ctx, 'tools/pre-execute', { agent: { session } }, () => Promise.resolve({ kind: 'allow' }));
+  writeFileSync(join(sibling, 'resumed.txt'), 'hello\n');
+  session.append('tool/result', { turn: 1, step: 1 });
+  await dispatchSerial(ctx, 'agent/turn-stopping', { agent: { session }, turn: 1 });
+  session.append('turn/end', { turn: 1 });
+  await tick();
+
+  const changeEvent = events.find((event) => event.type === 'workspace/changes');
+  assert.ok(changeEvent !== undefined);
+  const summary = service.summary(session.id, changeEvent.seq);
+  assert.ok(summary?.files.some((file) => file.path.endsWith('resumed.txt')));
+});

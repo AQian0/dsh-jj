@@ -352,14 +352,26 @@ export async function apply(ctx: Context, config: ChangesConfig = {}): Promise<v
         if (session === undefined || event === undefined) return;
         const id = sessionId(session);
         if (id === undefined) return;
-        if (event.type === 'working-directory/change') {
+        if (event.type === 'workspace-root/change' || event.type === 'working-directory/change') {
           const cwd = stringField(event.data, 'cwd');
           if (cwd !== undefined) sessionCwds.set(id, cwd);
           return;
         }
         if (!isTopLevelSession(session)) return;
-        const headerCwd = stringField(session.header, 'cwd');
-        if (!sessionCwds.has(id) && headerCwd !== undefined) sessionCwds.set(id, headerCwd);
+        if (!sessionCwds.has(id)) {
+          let liveCwd: string | undefined;
+          try {
+            const wd = (ctx as unknown as { get?: (name: string) => unknown }).get?.('workingDirectory') as
+              | { get?: (session: unknown) => unknown }
+              | undefined;
+            const resolvedWd = wd?.get?.(session);
+            if (typeof resolvedWd === 'string' && resolvedWd.length > 0) liveCwd = resolvedWd;
+          } catch {
+            // Optional service.
+          }
+          const initialCwd = liveCwd ?? stringField(session.header, 'cwd');
+          if (initialCwd !== undefined) sessionCwds.set(id, initialCwd);
+        }
         if (event.type === 'turn/start') {
           const turn = turnField(event.data);
           const cwd = sessionCwds.get(id);
@@ -401,9 +413,13 @@ export async function apply(ctx: Context, config: ChangesConfig = {}): Promise<v
         const exec = args[0];
         const next = args[1];
         if (exec !== null && typeof exec === 'object') {
-          const session = (exec as { agent?: { session?: SessionLike } }).agent?.session;
-          const id = session === undefined ? undefined : sessionId(session);
-          if (id !== undefined) await recorder.settled(id);
+          const record = exec as { agent?: { session?: SessionLike }; host?: unknown };
+          // A call bound to a non-local execution host mutates that host's files, not this jj working copy.
+          if (record.host === undefined) {
+            const session = record.agent?.session;
+            const id = session === undefined ? undefined : sessionId(session);
+            if (id !== undefined) await recorder.settled(id);
+          }
         }
         return typeof next === 'function' ? (next as () => unknown)() : undefined;
       });
