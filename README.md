@@ -15,7 +15,7 @@
 
 ## 安装
 
-需要 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 和 `jj` CLI（≥ 0.47.1，需在 `PATH` 中或通过 `jjCommand` 指定）。无额外运行时依赖。
+需要 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（v0.3.x，`^0.3.0-rc.1`）和 `jj` CLI（≥ 0.47.1，需在 `PATH` 中或通过 `jjCommand` 指定）。无额外运行时依赖。
 
 **从 npm 安装**：
 
@@ -25,7 +25,7 @@ dsh plugin --profile <profile> add @aqian0/dsh-jj
 
 也可在 Web GUI 的插件管理页面填入 `@aqian0/dsh-jj` 安装。
 
-**从本地安装**（需要 Node.js 24.11+ 与 [Vite+](https://viteplus.dev) CLI `vp`）：仓库根目录执行 `vp install && vp run build`，再以仓库绝对路径作为 spec 安装。
+**从本地安装**（需要 Node.js 24.22.3+ 或 26.13.1+ 与 [Vite+](https://viteplus.dev) CLI `vp`）：仓库根目录执行 `vp install && vp run build`，再以仓库绝对路径作为 spec 安装。
 
 安装后自动启用 `jj-runtime`、`jj-tools`、`jj-guard`、`jj-changes` 四个入口，并由 `jj-changes` 接管 Web 端内置的 `workspace-changes`。
 
@@ -101,7 +101,7 @@ dsh plugin --profile <profile> add @aqian0/dsh-jj
 | `guardGitInJjNative`              | `jj-guard`            | `warn`                            | jj-native 仓库内只读 git：`warn` / `deny` / `off`                        |
 | `guardJjRepositoryWide`           | `jj-guard`            | `warn`                            | 仓库级 jj 操作（如 `jj undo`、`jj op restore`）：`warn` / `deny` / `off` |
 | `guardTools`                      | `jj-guard`            | `bash` / `pwsh` / `terminal_send` | 参与守卫的 shell 工具名                                                  |
-| `guardCreateWorktree`             | `jj-guard`            | `true`                            | 在归属 jj 的目录拒绝 `create_worktree`                                   |
+| `guardCreateWorktree`             | `jj-guard`            | `true`                            | 在归属 jj 的目录拒绝 `enter_worktree`（及旧版 `create_worktree`）        |
 | `readOnlyGitNotice`               | `jj-guard`            | `true`                            | colocated 仓库内只读 git 是否附「优先用 jj」提示                         |
 | `defaultLogLimit` / `maxLogLimit` | `jj-tools`            | `30` / `200`                      | `jj_log` / `jj_op_log` 默认与最大条数                                    |
 | `defaultCwd`                      | `jj-tools`/`jj-guard` | `''`                              | 无法解析会话目录时的回退目录（空 = 进程 cwd）                            |
@@ -122,7 +122,7 @@ dsh plugin --profile <profile> add @aqian0/dsh-jj
 - **Linux `bwrap` 沙箱**：`bash` 在 `bwrap` 下使用私有 `/tmp`；若需在隔离工作区执行 shell 构建，可经审批将 workspace 建在仓库同级目录。
 - **集成与推送**：`jj_handoff` 不会自动合并两个并行栈，也不会自动 `push`；已推送或不可变提交不支持 `jj_amend`。
 - **工作区清理**：`jj_workspace_cleanup` 只注销插件创建的干净工作区且不删目录，其它工作区需手动 `jj workspace forget`。
-- **上游与变更卡片**：`.jj` 项目根标记仅 headless / CLI profile 生效；jj-native 下项目级 skill 查找依赖上游 `.git` 定位。变更卡片仅在有工具调用的回合出现，超过 `snapshot.max-new-file-size` 的新文件仅标「过大」无逐行对比。
+- **上游与变更卡片**：`.jj` 项目根标记仅 headless / CLI profile 生效（DSH 0.3.0 的 Web preset 各自独立挂载 `agent-instructions`，插件不覆盖上游 preset 以避免锁死工具表）；jj-native 下项目级 skill 查找依赖上游 `.git` 定位。变更卡片仅在有工具调用的回合出现，超过 `snapshot.max-new-file-size` 的新文件仅标「过大」无逐行对比。
 
 ## 开发
 

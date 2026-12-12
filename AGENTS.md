@@ -14,8 +14,8 @@
 
 ## 环境与命令
 
-- **工具链版本**：通过全局 `vp`（Vite+）统一管理环境与依赖（底层锁文件由 `packageManager: pnpm@12.16.1` 驱动）：Node.js 24.11+（CI 固定 Node 24）、`jj` 0.48.0 + `git`（均需在 `PATH`，测试使用真实仓库夹具）、`vite-plus@1.4.0`、`@vitest/coverage-v8@5.0.5`、`typescript@7.0.2`、`@types/node@26.6.5`。
-- **测试专用 devDependency**：`@deepseek-ai/dsh-session-projection` 仅供 `test/guard-cwd.test.ts` 构造 `WorkingDirectoryService`，须与安装树中 `@deepseek-ai/dsh-working-directory` 的 exact peer 同步升级，更新后跑 `vp install` 刷新 `pnpm-lock.yaml`。
+- **工具链版本**：通过全局 `vp`（Vite+）统一管理环境与依赖（底层锁文件由 `packageManager: pnpm@12.16.1` 驱动）：Node.js 24.22.3+ / 26.13.1+（CI 固定 Node 24）、`jj` 0.48.0 + `git`（均需在 `PATH`，测试使用真实仓库夹具）、`vite-plus@1.4.0`、`@vitest/coverage-v8@5.0.5`、`typescript@7.0.2`、`@types/node@26.6.5`。
+- **测试专用 devDependency**：`@deepseek-ai/dsh-session-projection` 与 `@deepseek-ai/dsh-session-data` 仅供 `test/guard-cwd.test.ts` 构造 `WorkingDirectoryService`，须与安装树中 `@deepseek-ai/dsh-working-directory` 的 exact peer 同步升级，更新后跑 `vp install` 刷新 `pnpm-lock.yaml`。
 - **首次准备**：仓库根执行 `vp install`（`pnpm-lock.yaml` 已提交）；查询 DSH API 直接读本地 `node_modules/@deepseek-ai/*`。
 - **构建/测试分工**：构建用 `tsc`（主包 `tsconfig.json` + 客户端 `tsconfig.client.json`，调用 `vp run build`）；格式化（Oxfmt）、lint（Oxlint）与单元测试/覆盖率（Vitest + v8）统一由 `vite.config.ts` 配置并经 `vp` 执行。
 
@@ -54,8 +54,8 @@ CI（`.github/workflows/ci.yml` / `release.yml`）均使用 `voidzero-dev/setup-
 5. **检测语义与拒绝文案**：`detectVcs` 始终返回 `VcsDescriptor`（问题经 `notices` + `verified: false` 上报，不抛业务异常）；CLI 权威为 `jj --ignore-working-copy workspace list`。模型可见拒绝文案集中在 `tool-shared.ts` / `guard.ts`，任何路径不得静默回退 git。
 6. **同步 guard**：`ctx.tools.guard` 为同步接口，经 `tools/pre-execute` warm-up 预填缓存，失败一律 fail-open。默认策略 `warn`，hard-deny 不可通过配置放开。命令分类按 shell 语义递归展开常见 wrapper 与静态目录切换，无法解析时 fail-open 并一次性告警。
 7. **配置唯一事实来源**：`src/config.ts` 的 `Config` 是键集合、类型与默认值的唯一声明；`ROW_CONFIG_KEYS` 是归属唯一来源（模块加载时校验完整覆盖）。四个入口均用 `configSchemaFor(owner)` + `assertScopedConfig(config, owner)` 在构造期拒绝放错行或未知的键（含显式写成默认值的键）。
-8. **Bundle patch 与 peer 兼容**：`cordis.patch.yml` 非 `insert` 行整体替换目标 `config`，必须重述保留键；`disabled: true` 用于禁用内置 `workspace-changes`（上游缺失时只 warn，不阻断启动）。`@deepseek-ai/dsh-*` peer 必须写 caret 范围（`build.test.ts` 强校验），禁止精确钉版。
-9. **多会话检测与心跳**：仅将正在执行回合的顶层会话（`agents.roots()` + `turnBoundary.openTurnStartSeq !== null`；子代理除外）视为并行，全程 fail-open。跨进程心跳写 `<jjRepoPath>/dsh-jj/sessions/*.json`（TTL 15 分钟，`turn/end` 置 `active: false`，离开仓库/销毁删除，`read-only` 禁止写或清理）；读取时用 `excludeSessionIds` 排除同进程所有已观测会话。隔离指引固定为先提交自身路径、再不带 `parents` 调 `jj_workspace_add`（优先 `/tmp/<repo>-<name>`），绝不推荐 `parents: ["@"]`。
+8. **Bundle patch 与 peer 兼容**：`cordis.patch.yml` 非 `insert` 行整体替换目标 `config`，必须重述保留键；`disabled: true` 用于禁用内置 `workspace-changes`（上游缺失时只 warn，不阻断启动）。`engines.dsh` 与 `@deepseek-ai/dsh-*` peer 必须写按第二位限定的 caret 范围（当前 `^0.3.0-rc.1`，`build.test.ts` 强校验），禁止精确钉版。
+9. **多会话检测与心跳**：仅将正在执行回合的顶层会话（`agents.list()` 过滤掉 subagent + `agents.turnBoundaryOf(session).openTurnStartSeq !== null`；兼容回退旧 `roots()` / `sessionProjections.stateOf`）视为并行，全程 fail-open。跨进程心跳写 `<jjRepoPath>/dsh-jj/sessions/*.json`（TTL 15 分钟，`turn/end` 置 `active: false`，响应 `workspace-root/change` 与 `working-directory/change` 迁移/清理，离开仓库/销毁删除，`read-only` 禁止写或清理）；读取时用 `excludeSessionIds` 排除同进程所有已观测会话。隔离指引固定为先提交自身路径、再不带 `parents` 调 `jj_workspace_add`（优先 `/tmp/<repo>-<name>`），绝不推荐 `parents: ["@"]`。
 10. **收尾自动化（`handoff` / `cleanup` / `restore`）**：
     - `JjOperations.handoff()` 统一编排 fetch → 目标解析 → `roots(::@ ~ ::target)` → `jj rebase -s` → base/冲突复核，并在外层包整流程 stale 自动恢复。
     - Rebase 前 fail-closed 校验：目标须与 `@` 共享非 root 基线、栈内无共享 bookmark、拒绝解析回 `@`、落后目标时不谎报成功；根 workspace 按 `.jj/repo` 目录布局判定并强制校验栈底 `firstChange`；`dryRun` 跳过 fetch 且不改写历史；冲突 bookmark 一律 `bookmarkSkipped`。
@@ -70,7 +70,7 @@ CI（`.github/workflows/ci.yml` / `release.yml`）均使用 `voidzero-dev/setup-
     - Client 侧为无打包器的经典 script（`tsconfig.client.json` + `moduleDetection: legacy`，不含运行时 `import`/`export`），整文件包进 IIFE 防止 HMR/升级重复注入重声明（`build.test.ts` 用 `node:vm` 连续执行两次验证），经 `window.__ModuleLoader__.load` 注册。UI 只用 DSH 设计令牌与 `jjPanel` locale，`tool.call.toolview` 键必须为 wire 工具名，所有注册与 JSON 解析失败均降级不抛出。
 15. **工具契约与沙箱门禁**：
     - 每个工具输出带共享 `nextActions`（≤3 条真实 `jj_*` 工具，`args` 仅基本类型），不写散文版下一步；`jj_status` 默认不跑 `jj status`（`details: true` 才读 diff）；`jj_bookmark_list` 默认隐藏 `@git`。
-    - `policies.ts` 的 `JJ_TOOL_SANDBOX_CLASSES` 覆盖全部 24 工具（`test/policies.test.ts` 校验不漂移），经 `tools/pre-execute` 审批瀑布流与 `withSandboxGate` 兜底去重对齐 `sandboxPolicy` / `approval`（缺审批服务 fail-closed）；路径边界向上 `realpathSync` 校验防符号链接逃逸；`read-only` 下只读与切换工具强制 `ignoreWorkingCopy: true`、`persist: false` 且跳过 `update-stale`。
+    - `policies.ts` 的 `JJ_TOOL_SANDBOX_CLASSES` 覆盖全部 24 工具（`test/policies.test.ts` 校验不漂移），经 `tools/pre-execute` 审批瀑布流与 `withSandboxGate` 兜底去重对齐 `sandboxPolicy`（含 `additionalWritableRoots` 与链接工作区 `registerWritableRoot` 桥接）/ `approval`（缺审批服务 fail-closed）；路径边界向上 `realpathSync` 校验防符号链接逃逸；`read-only` 下只读与切换工具强制 `ignoreWorkingCopy: true`、`persist: false` 且跳过 `update-stale`。
 
 ## 代码约定与打包守卫
 

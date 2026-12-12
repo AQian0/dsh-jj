@@ -40,6 +40,13 @@
 # value `maxBytes: 65536` must be restated here; the other keys
 # (instructionFileCandidates / localInstructionFileCandidates / maxSourceBytes)
 # keep their package defaults and are intentionally not repeated.
+#
+# Note (DSH 0.3.0 Web presets): `dsh-web-app` disables the top-level
+# `agent-instructions` row and mounts separate `agent-instructions` rows inside
+# `preset-standard` / `preset-ptc` / `preset-cordis`. This patch intentionally
+# omits `disabled` (preserving `disabled: true` in Web profiles) and does not
+# override upstream `preset-*` declarations so future upstream preset tools are
+# never shadowed; it applies directly to headless / `dsh-base` profiles.
 - id: agent-instructions
   name: '@deepseek-ai/dsh-agent-instructions'
   config:
