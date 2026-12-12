@@ -30,7 +30,7 @@
   /** Client locale namespace (dictionaries are registered below, not shipped as files). */
   const JJ_LOCALE_NS = 'jjPanel';
 
-  /** Minimal React surface this bundle uses; the host provides React 18 at runtime. */
+  /** Minimal React surface this bundle uses; the host provides React 19 at runtime. */
   interface ReactLike {
     createElement(type: unknown, props?: Readonly<Record<string, unknown>> | null, ...children: unknown[]): unknown;
     useState<T>(initial: T): [T, (next: T | ((prev: T) => T)) => void];
@@ -719,10 +719,19 @@
     if (!primitivesResolved) {
       primitivesResolved = true;
       if (hostRequire !== undefined) {
-        try {
-          primitivesModule = recordOf(hostRequire('@deepseek-ai/dsh-client-ui-primitives'));
-        } catch {
-          primitivesModule = undefined;
+        for (const specifier of [
+          '@deepseek-ai/dsh-client-ui-primitives/client',
+          '@deepseek-ai/dsh-client-ui-primitives',
+        ]) {
+          try {
+            const loaded = recordOf(hostRequire(specifier));
+            if (loaded !== undefined) {
+              primitivesModule = loaded;
+              break;
+            }
+          } catch {
+            // Fall through to the legacy bare-package specifier or built-in fallback row.
+          }
         }
       }
     }
@@ -1404,8 +1413,18 @@
     const id = typeof props.sessionId === 'string' ? props.sessionId : undefined;
 
     const cwd = useSessions((state) => {
-      const byId = (state as { byId?: Record<string, { cwd?: unknown }> } | undefined)?.byId;
-      return id === undefined ? undefined : byId?.[id]?.cwd;
+      if (id === undefined) return undefined;
+      const snapshot = state as
+        | {
+            projectionsBySession?: Record<string, { values?: Record<string, unknown> }>;
+            byId?: Record<string, { cwd?: unknown; projectionValues?: Record<string, unknown> }>;
+          }
+        | undefined;
+      const liveDir = snapshot?.projectionsBySession?.[id]?.values?.['workingDirectory'];
+      if (typeof liveDir === 'string' && liveDir.length > 0) return liveDir;
+      const summaryDir = snapshot?.byId?.[id]?.projectionValues?.['workingDirectory'];
+      if (typeof summaryDir === 'string' && summaryDir.length > 0) return summaryDir;
+      return snapshot?.byId?.[id]?.cwd;
     });
     const sessionRunning =
       useSessionStatus((snapshot) => {
@@ -2620,7 +2639,7 @@
   }
 
   /** Cordis client services this bundle waits for before `apply` runs. */
-  const inject = ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs'];
+  const inject = ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'uiSession.sessionStatus'];
 
   interface LoaderGlobal {
     __ModuleLoader__?: {
