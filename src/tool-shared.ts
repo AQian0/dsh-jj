@@ -66,6 +66,7 @@ export interface JjToolsHost {
       | {
           readonly mode?: unknown;
           readonly workspaceRoot?: unknown;
+          readonly additionalWritableRoots?: readonly unknown[];
         }
       | undefined;
   };

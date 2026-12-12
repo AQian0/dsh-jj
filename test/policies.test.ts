@@ -379,4 +379,63 @@ test('decideJjToolSandbox enforces read-only and workspace-write boundaries', (t
     jjRepoPath: join(outside, '.jj', 'repo'),
   });
   assert.equal(linkedExternalStore.kind, 'ask');
+
+  // When additionalWritableRoots grants that shared .jj/repo, mutations inside the linked workspace succeed.
+  assert.equal(
+    decideJjToolSandbox({
+      toolName: 'jj_commit',
+      policy: {
+        mode: 'workspace-write',
+        workspaceRoot: join(scopedTmp, 'linked'),
+        additionalWritableRoots: [join(outside, '.jj', 'repo')],
+      },
+      cwd: join(scopedTmp, 'linked'),
+      jjRepoPath: join(outside, '.jj', 'repo'),
+    }).kind,
+    'allow',
+  );
+
+  // Returning from a linked workspace to the session's immutable original project root needs no prompt.
+  assert.equal(
+    decideJjToolSandbox({
+      toolName: 'jj_workspace_enter',
+      policy: {
+        mode: 'workspace-write',
+        workspaceRoot: join(scopedTmp, 'linked'),
+        additionalWritableRoots: [join(repo, '.jj', 'repo')],
+      },
+      cwd: join(scopedTmp, 'linked'),
+      jjRepoPath: join(repo, '.jj', 'repo'),
+      targetPath: repo,
+      originalWorkspaceRoot: repo,
+    }).kind,
+    'allow',
+  );
+  assert.equal(
+    decideJjToolSandbox({
+      toolName: 'jj_workspace_cleanup',
+      policy: {
+        mode: 'workspace-write',
+        workspaceRoot: join(scopedTmp, 'linked'),
+        additionalWritableRoots: [join(repo, '.jj', 'repo')],
+      },
+      cwd: join(scopedTmp, 'linked'),
+      jjRepoPath: join(repo, '.jj', 'repo'),
+      targetPath: repo,
+      originalWorkspaceRoot: repo,
+    }).kind,
+    'allow',
+  );
+  // Moving to an unrelated external path still asks even when originalWorkspaceRoot is set.
+  assert.equal(
+    decideJjToolSandbox({
+      toolName: 'jj_workspace_enter',
+      policy: { mode: 'workspace-write', workspaceRoot: join(scopedTmp, 'linked') },
+      cwd: join(scopedTmp, 'linked'),
+      jjRepoPath: join(repo, '.jj', 'repo'),
+      targetPath: outside,
+      originalWorkspaceRoot: repo,
+    }).kind,
+    'ask',
+  );
 });

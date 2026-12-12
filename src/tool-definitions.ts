@@ -10,7 +10,7 @@
  * @module dsh-jj/tool-definitions
  */
 import { existsSync, readdirSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { isAbsolute, resolve, sep } from 'node:path';
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools';
 import {
   COMMIT_STYLE_CHOICES,
@@ -65,7 +65,17 @@ function resolveAgentSandboxPolicy(host: JjToolsHost, agent: unknown): JjSandbox
     const mode = (raw as { mode?: unknown }).mode;
     if (mode !== 'read-only' && mode !== 'workspace-write' && mode !== 'danger-full-access') return undefined;
     const workspaceRoot = (raw as { workspaceRoot?: unknown }).workspaceRoot;
-    return { mode, workspaceRoot: typeof workspaceRoot === 'string' ? workspaceRoot : '' };
+    const rawAdditional = (raw as { additionalWritableRoots?: unknown }).additionalWritableRoots;
+    const additionalWritableRoots = Array.isArray(rawAdditional)
+      ? rawAdditional.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+      : undefined;
+    return {
+      mode,
+      workspaceRoot: typeof workspaceRoot === 'string' ? workspaceRoot : '',
+      ...(additionalWritableRoots !== undefined && additionalWritableRoots.length > 0
+        ? { additionalWritableRoots }
+        : {}),
+    };
   };
   try {
     return parse(resolvePolicy.call(host.sandboxPolicy, session !== undefined ? { session } : {}));
@@ -197,7 +207,19 @@ export async function evaluateJjToolSandbox(
     }
   }
 
-  return decideJjToolSandbox({ toolName, policy, cwd, jjRepoPath, targetPath });
+  const headerCwd = (exec.agent as { readonly session?: { readonly header?: { readonly cwd?: unknown } } } | undefined)
+    ?.session?.header?.cwd;
+  let originalWorkspaceRoot: string | undefined;
+  if (typeof headerCwd === 'string' && isAbsolute(headerCwd) && jjRepoPath !== undefined) {
+    const originSniff = sniffVcsSync(headerCwd);
+    if (
+      originSniff.jjRepoPath !== undefined &&
+      canonicalWorkspacePath(originSniff.jjRepoPath) === canonicalWorkspacePath(jjRepoPath)
+    ) {
+      originalWorkspaceRoot = originSniff.jjRoot ?? headerCwd;
+    }
+  }
+  return decideJjToolSandbox({ toolName, policy, cwd, jjRepoPath, targetPath, originalWorkspaceRoot });
 }
 
 /**
@@ -879,7 +901,7 @@ export function jjToolDefinitions(context: ToolContext): ToolDefinition[] {
     defineTool({
       name: 'jj_workspace_add',
       description:
-        'Create an additional Jujutsu (jj) workspace — a second working copy of the same repository — at a path, start a new change in it, and move this session into it (like create_worktree in the official Git tooling). This is jj, not git: the workspace is registered in jj and visible to jj_workspace_list, unlike a raw git worktree. Prefer an absolute path outside the repository root (a path inside it leaves a phantom entry in git-side snapshots), ideally under the system temporary directory such as /tmp/<repo>-<name> so workspace-write sandbox mode needs no approval prompts (paths outside writable roots require sandbox approval). Omit `parents` to start from the parents of the current change: after jj_commit that bases the new workspace on the commit you just made, which is the intended way to carry your committed work over. Do not pass `parents: ["@"]` for that — @ is the working-copy change (usually the fresh empty change), so it would become an empty commit in the new workspace\'s chain and reach the handed-off/pushed history; the tool drops a bare empty @ and refuses @ while the working copy still has uncommitted changes.',
+        'Create an additional Jujutsu (jj) workspace — a second working copy of the same repository — at a path, start a new change in it, and move this session into it (like enter_worktree in the official Git tooling). This is jj, not git: the workspace is registered in jj and visible to jj_workspace_list, unlike a raw git worktree. Prefer an absolute path outside the repository root (a path inside it leaves a phantom entry in git-side snapshots), ideally under the system temporary directory such as /tmp/<repo>-<name> so workspace-write sandbox mode needs no approval prompts (paths outside writable roots require sandbox approval). Omit `parents` to start from the parents of the current change: after jj_commit that bases the new workspace on the commit you just made, which is the intended way to carry your committed work over. Do not pass `parents: ["@"]` for that — @ is the working-copy change (usually the fresh empty change), so it would become an empty commit in the new workspace\'s chain and reach the handed-off/pushed history; the tool drops a bare empty @ and refuses @ while the working copy still has uncommitted changes.',
       parameters: {
         path: {
           type: 'string',
@@ -964,7 +986,7 @@ export function jjToolDefinitions(context: ToolContext): ToolDefinition[] {
           entered = true;
         } else if (enter) {
           enterNote =
-            ' The session could not be moved into the new workspace (the host exposes no workingDirectory.set); switch with the working_directory tool before editing files.';
+            ' The session could not be moved into the new workspace (the host exposes no workingDirectory.set); ask the host or user to switch the session working directory before editing files.';
         }
         const boundaryNote = workspaceSandboxBoundaryNote(context.host, exec, result.path, entered);
         const note = [result.note, enterNote, boundaryNote]
@@ -1161,7 +1183,7 @@ export function jjToolDefinitions(context: ToolContext): ToolDefinition[] {
         const workingDirectory = context.host.workingDirectory;
         if (exec.agent === undefined || typeof workingDirectory?.set !== 'function') {
           throw new Error(
-            'jj_workspace_enter cannot move this session (the host workingDirectory service exposes no set); use the working_directory tool instead.',
+            'jj_workspace_enter cannot move this session (the host workingDirectory service exposes no set); ask the host or user to switch the session working directory.',
           );
         }
         await (workingDirectory as { set(agent: unknown, path: string, signal?: AbortSignal): Promise<string> }).set(
@@ -1269,7 +1291,7 @@ export function jjToolDefinitions(context: ToolContext): ToolDefinition[] {
           entered = true;
         } else if (enter) {
           enterNote =
-            ' The session could not be moved into the rebuilt workspace (the host exposes no workingDirectory.set); switch with the working_directory tool before editing files.';
+            ' The session could not be moved into the rebuilt workspace (the host exposes no workingDirectory.set); ask the host or user to switch the session working directory before editing files.';
         }
         const boundaryNote = workspaceSandboxBoundaryNote(context.host, exec, result.path, entered);
         const note = [enterNote, boundaryNote].filter((line) => line.length > 0).join(' ');

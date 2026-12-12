@@ -41,9 +41,24 @@ function liveSessionsProvider(ctx: Context): () => readonly JjLiveToolSession[] 
   };
   return () => {
     const sessions: JjLiveToolSession[] = [];
+    const isTopLevel = (session: unknown): boolean => {
+      const header = (session as { header?: { origin?: unknown; delegationDepth?: unknown } } | null | undefined)
+        ?.header;
+      if (header?.origin === 'subagent') return false;
+      return !(typeof header?.delegationDepth === 'number' && header.delegationDepth > 0);
+    };
     let roots: readonly { session?: unknown }[] | undefined;
     try {
-      roots = readService<{ roots?: () => readonly { session?: unknown }[] }>('agents')?.roots?.();
+      const agents = readService<{
+        list?: () => readonly { session?: unknown }[];
+        roots?: () => readonly { session?: unknown }[];
+      }>('agents');
+      if (typeof agents?.list === 'function') {
+        const listed = agents.list();
+        roots = Array.isArray(listed) ? listed.filter((entry) => isTopLevel(entry?.session)) : undefined;
+      } else {
+        roots = agents?.roots?.();
+      }
     } catch {
       roots = undefined;
     }

@@ -426,6 +426,8 @@ export type JjSandboxMode = 'read-only' | 'workspace-write' | 'danger-full-acces
 export interface JjSandboxPolicy {
   readonly mode: JjSandboxMode;
   readonly workspaceRoot: string;
+  /** Optional extra writable directories granted by configuration or `registerWritableRoot`. */
+  readonly additionalWritableRoots?: readonly string[];
 }
 
 /** Sandbox enforcement category of each `jj_*` tool. */
@@ -511,7 +513,7 @@ export function resolveSandboxTargetPath(path: string): string {
 export function sandboxWritableRoots(policy: JjSandboxPolicy): readonly string[] {
   if (policy.mode !== 'workspace-write') return [];
   const roots = new Set<string>();
-  for (const candidate of [policy.workspaceRoot, '/tmp', tmpdir()]) {
+  for (const candidate of [policy.workspaceRoot, ...(policy.additionalWritableRoots ?? []), '/tmp', tmpdir()]) {
     if (candidate.trim().length === 0) continue;
     roots.add(resolveSandboxTargetPath(candidate));
   }
@@ -539,6 +541,13 @@ export interface JjToolSandboxFacts {
   readonly cwd: string;
   readonly jjRepoPath?: string | undefined;
   readonly targetPath?: string | undefined;
+  /**
+   * Session's immutable original project directory (`session.header.cwd`), supplied only
+   * when verified to belong to the same jj repository. Allows `jj_workspace_enter` and
+   * `jj_workspace_cleanup` to return from a linked workspace to the original checkout
+   * without a spurious prompt after `workspaceRoot` moved with the Session (DSH 0.3.0).
+   */
+  readonly originalWorkspaceRoot?: string | undefined;
 }
 
 /** Pre-execution sandbox gate decision compatible with DSH `PreToolDecision`. */
@@ -582,8 +591,17 @@ export function decideJjToolSandbox(facts: JjToolSandboxFacts): JjToolSandboxDec
 
   const roots = sandboxWritableRoots(policy);
   const workspaceLabel = policy.workspaceRoot.trim().length > 0 ? policy.workspaceRoot : 'unset';
+  const returningToOriginalRoot =
+    facts.originalWorkspaceRoot !== undefined &&
+    facts.targetPath !== undefined &&
+    (toolName === 'jj_workspace_enter' || toolName === 'jj_workspace_cleanup') &&
+    isPathWithinSandboxRoots(facts.targetPath, [facts.originalWorkspaceRoot]);
   if (toolClass === 'workspace-switch') {
-    if (facts.targetPath !== undefined && !isPathWithinSandboxRoots(facts.targetPath, roots)) {
+    if (
+      facts.targetPath !== undefined &&
+      !returningToOriginalRoot &&
+      !isPathWithinSandboxRoots(facts.targetPath, roots)
+    ) {
       return {
         kind: 'ask',
         reason: `${toolName} switches the session working directory to ${facts.targetPath}, outside the workspace-write sandbox roots (${workspaceLabel} and system temp directories).`,
@@ -611,6 +629,7 @@ export function decideJjToolSandbox(facts: JjToolSandboxFacts): JjToolSandboxDec
 
   for (const candidate of [facts.targetPath, facts.cwd, facts.jjRepoPath]) {
     if (candidate === undefined || isPathWithinSandboxRoots(candidate, roots)) continue;
+    if (candidate === facts.targetPath && returningToOriginalRoot) continue;
     return {
       kind: 'ask',
       reason: `${toolName} modifies Jujutsu state at ${candidate}, outside the workspace-write sandbox roots (${workspaceLabel} and system temp directories).`,
