@@ -170,24 +170,36 @@ test('readOnlyGitNotice: a colocated read-only git call emits a one-time notice'
   assert.equal(harness.events.length, 1);
 });
 
-test('create_worktree is blocked in a jj workspace and allowed in a Git repository', async (t) => {
+test('enter_worktree and legacy create_worktree are blocked in a jj workspace and allowed in Git', async (t) => {
   const fx = makeFixture(t, 'dsh-jj-guard-wt');
   const colo = await initJjColocated(fx.run, fx.path('colo'));
   const git = await initGit(fx.run, fx.path('git'));
 
   const inJj = createGuardContext();
   install(inJj, { defaultCwd: colo });
-  const reason = inJj.runGuard({ name: 'create_worktree', arguments: { name: 'feature' } });
-  assert.match(reason ?? '', /^Blocked: `create_worktree` in a Jujutsu \(jj\) workspace \(jj-colocated: /);
-  assert.match(reason ?? '', /jj_workspace_add/);
-  assert.match(reason ?? '', /working-directory tool/);
+  for (const toolName of ['enter_worktree', 'create_worktree'] as const) {
+    const reason = inJj.runGuard({ name: toolName, arguments: { name: 'feature' } });
+    assert.match(
+      reason ?? '',
+      new RegExp(`^Blocked: \`${toolName}\` in a Jujutsu \\(jj\\) workspace \\(jj-colocated: `),
+    );
+    assert.match(reason ?? '', /jj_workspace_add/);
+    assert.match(reason ?? '', /jj_workspace_enter/);
+  }
+  assert.equal(
+    inJj.runGuard({ name: 'exit_worktree', arguments: {} }),
+    undefined,
+    'exit_worktree leaves an existing Git worktree and is not blocked',
+  );
 
   const inGit = createGuardContext();
   install(inGit, { defaultCwd: git });
+  assert.equal(inGit.runGuard({ name: 'enter_worktree', arguments: { name: 'feature' } }), undefined);
   assert.equal(inGit.runGuard({ name: 'create_worktree', arguments: { name: 'feature' } }), undefined);
 
   const disabled = createGuardContext();
   install(disabled, { guardCreateWorktree: false, defaultCwd: colo });
+  assert.equal(disabled.runGuard({ name: 'enter_worktree', arguments: { name: 'feature' } }), undefined);
   assert.equal(disabled.runGuard({ name: 'create_worktree', arguments: { name: 'feature' } }), undefined);
 });
 
@@ -207,6 +219,11 @@ test('F6 shadowed case: a nested Git repository is not guarded', async (t) => {
     nestedToolHarness.runGuard({ name: 'create_worktree', arguments: { name: 'feature' } }),
     undefined,
     'create_worktree follows the nearest repository, like git commands do',
+  );
+  assert.equal(
+    nestedToolHarness.runGuard({ name: 'enter_worktree', arguments: { name: 'feature' } }),
+    undefined,
+    'enter_worktree follows the nearest repository, like git commands do',
   );
 });
 
@@ -857,9 +874,11 @@ test('guard warm-up reuses the TTL detection cache for ordinary commands', async
   });
   assert.equal(warms, 3);
 
-  // A command-less guarded call (create_worktree) uses the TTL path too.
+  // Command-less guarded calls (enter_worktree / create_worktree) use the TTL path too.
   await harness.runPipeline({ name: 'create_worktree', callId: 'ttl-wt', arguments: { name: 'x' } });
   assert.equal(detects, 3);
+  await harness.runPipeline({ name: 'enter_worktree', callId: 'ttl-enter-wt', arguments: { name: 'x' } });
+  assert.equal(detects, 4);
 });
 
 test('a service without a TTL detect entry keeps the forced warm-up fallback', async (t) => {

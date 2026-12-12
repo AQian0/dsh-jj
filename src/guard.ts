@@ -338,7 +338,7 @@ export function buildGitPreferenceNotice(invocation: GitInvocation, descriptor: 
   ].join('\n');
 }
 
-/** Model-facing refusal text for `create_worktree` (contract §8.7, verbatim structure). */
+/** Model-facing refusal text for Git worktree tools (`enter_worktree` / legacy `create_worktree`). */
 export function buildWorktreeToolRefusalMessage(toolName: string, descriptor: GuardDescriptorLike): string {
   return [
     `Blocked: \`${toolName}\` in a Jujutsu (jj) workspace (${descriptor.kind}: ${descriptor.root}).`,
@@ -350,9 +350,7 @@ export function buildWorktreeToolRefusalMessage(toolName: string, descriptor: Gu
     '  - the reported `baseCommit` is the Git commit of `@-`, not of `@`.',
     '',
     'Use the jj equivalent instead:',
-    '  jj_workspace_add with the same directory (jj creates a registered workspace, and a matching Git worktree when the repository is colocated).',
-    '',
-    'Then switch directories with the working-directory tool.',
+    '  jj_workspace_add (creates a registered jj workspace and moves this session into it) or jj_workspace_enter (moves into an existing jj workspace).',
   ].join('\n');
 }
 
@@ -1031,8 +1029,10 @@ export function installGitConfusionGuard(
     return undefined;
   };
 
+  const WORKTREE_TOOL_NAMES = new Set(['enter_worktree', 'create_worktree']);
+
   const decide = (execution: GuardExecutionLike, args: Record<string, unknown> | undefined): string | undefined => {
-    if (execution.name === 'create_worktree') {
+    if (WORKTREE_TOOL_NAMES.has(execution.name)) {
       if (!resolved.guardCreateWorktree) return undefined;
       const resolvedCwd = resolveBaseCwd(execution, args);
       if (resolvedCwd.degraded) return undefined; // fail-open (contract §5.10)
@@ -1089,7 +1089,7 @@ export function installGitConfusionGuard(
       const result = on('tools/pre-execute', async (execution, next) => {
         try {
           const args = asRecord(execution.arguments);
-          if (resolved.guardTools.includes(execution.name) || execution.name === 'create_worktree') {
+          if (resolved.guardTools.includes(execution.name) || WORKTREE_TOOL_NAMES.has(execution.name)) {
             const resolvedCwd = resolveBaseCwd(execution, args);
             const cwd = resolvedCwd.cwd;
             const signal = execution.signal instanceof AbortSignal ? execution.signal : undefined;
