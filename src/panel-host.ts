@@ -996,91 +996,108 @@ export function registerJjPanelRoutes(host: JjPanelRouteHost, options: JjPanelRo
     }
   };
 
-  host.fetch.register({
-    path: JJ_OVERVIEW_PATH,
-    methods: ['GET'],
-    requestBody: 'buffered',
-    fetch: async (request: Request): Promise<Response> => {
-      if (!options.enabled) {
-        return Response.json({
-          enabled: false,
-          stack: [],
-          history: [],
-          workspaces: [],
-          bookmarks: [],
-          remoteOnlyBookmarks: [],
-          operations: [],
-        });
-      }
-      const cwd = cwdFromRequest(request);
-      if (cwd === undefined) {
-        return Response.json({ error: 'missing cwd query parameter' }, { status: 400 });
-      }
-      if (options.isAllowedCwd !== undefined && !options.isAllowedCwd(cwd)) {
-        return Response.json({ error: 'cwd is outside active session workspaces' }, { status: 403 });
-      }
-      return Response.json(await overviewFor(cwd), { headers: { 'cache-control': 'no-store' } });
-    },
-  });
+  const routeDisposers: unknown[] = [];
 
-  host.fetch.register({
-    path: JJ_REFRESH_PATH,
-    methods: ['POST'],
-    requestBody: 'buffered',
-    fetch: async (request: Request): Promise<Response> => {
-      if (!options.enabled) {
-        return Response.json({
-          enabled: false,
-          stack: [],
-          history: [],
-          workspaces: [],
-          bookmarks: [],
-          remoteOnlyBookmarks: [],
-          operations: [],
-        });
-      }
-      const body = (await request.json().catch(() => undefined)) as { cwd?: unknown } | undefined;
-      const cwd = typeof body?.cwd === 'string' && body.cwd.trim().length > 0 ? body.cwd.trim() : undefined;
-      if (cwd === undefined) {
-        return Response.json({ error: 'missing cwd' }, { status: 400 });
-      }
-      if (options.isAllowedCwd !== undefined && !options.isAllowedCwd(cwd)) {
-        return Response.json({ error: 'cwd is outside active session workspaces' }, { status: 403 });
-      }
-      overviewCache.delete(cwd);
-      clearRevisionCacheFor(cwd);
-      return Response.json(await overviewFor(cwd), { headers: { 'cache-control': 'no-store' } });
-    },
-  });
+  routeDisposers.push(
+    host.fetch.register({
+      path: JJ_OVERVIEW_PATH,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async (request: Request): Promise<Response> => {
+        if (!options.enabled) {
+          return Response.json({
+            enabled: false,
+            stack: [],
+            history: [],
+            workspaces: [],
+            bookmarks: [],
+            remoteOnlyBookmarks: [],
+            operations: [],
+          });
+        }
+        const cwd = cwdFromRequest(request);
+        if (cwd === undefined) {
+          return Response.json({ error: 'missing cwd query parameter' }, { status: 400 });
+        }
+        if (options.isAllowedCwd !== undefined && !options.isAllowedCwd(cwd)) {
+          return Response.json({ error: 'cwd is outside active session workspaces' }, { status: 403 });
+        }
+        return Response.json(await overviewFor(cwd), { headers: { 'cache-control': 'no-store' } });
+      },
+    }),
+  );
 
-  host.fetch.register({
-    path: JJ_REVISION_PATH,
-    methods: ['GET'],
-    requestBody: 'buffered',
-    fetch: async (request: Request): Promise<Response> => {
-      if (!options.enabled) {
-        return Response.json({ enabled: false });
-      }
-      const cwd = cwdFromRequest(request);
-      if (cwd === undefined) {
-        return Response.json({ error: 'missing cwd query parameter' }, { status: 400 });
-      }
-      if (options.isAllowedCwd !== undefined && !options.isAllowedCwd(cwd)) {
-        return Response.json({ error: 'cwd is outside active session workspaces' }, { status: 403 });
-      }
-      const rev = validRevFromRequest(request);
-      if (rev === undefined) {
-        return Response.json({ error: 'missing or invalid rev query parameter' }, { status: 400 });
-      }
-      const file = fileFromRequest(request);
-      if (file.present && file.value === undefined) {
-        return Response.json({ error: 'invalid file query parameter' }, { status: 400 });
-      }
-      return Response.json(await revisionFor(cwd, rev, file.value), { headers: { 'cache-control': 'no-store' } });
-    },
-  });
+  routeDisposers.push(
+    host.fetch.register({
+      path: JJ_REFRESH_PATH,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async (request: Request): Promise<Response> => {
+        if (!options.enabled) {
+          return Response.json({
+            enabled: false,
+            stack: [],
+            history: [],
+            workspaces: [],
+            bookmarks: [],
+            remoteOnlyBookmarks: [],
+            operations: [],
+          });
+        }
+        const body = (await request.json().catch(() => undefined)) as { cwd?: unknown } | undefined;
+        const cwd = typeof body?.cwd === 'string' && body.cwd.trim().length > 0 ? body.cwd.trim() : undefined;
+        if (cwd === undefined) {
+          return Response.json({ error: 'missing cwd' }, { status: 400 });
+        }
+        if (options.isAllowedCwd !== undefined && !options.isAllowedCwd(cwd)) {
+          return Response.json({ error: 'cwd is outside active session workspaces' }, { status: 403 });
+        }
+        overviewCache.delete(cwd);
+        clearRevisionCacheFor(cwd);
+        return Response.json(await overviewFor(cwd), { headers: { 'cache-control': 'no-store' } });
+      },
+    }),
+  );
+
+  routeDisposers.push(
+    host.fetch.register({
+      path: JJ_REVISION_PATH,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async (request: Request): Promise<Response> => {
+        if (!options.enabled) {
+          return Response.json({ enabled: false });
+        }
+        const cwd = cwdFromRequest(request);
+        if (cwd === undefined) {
+          return Response.json({ error: 'missing cwd query parameter' }, { status: 400 });
+        }
+        if (options.isAllowedCwd !== undefined && !options.isAllowedCwd(cwd)) {
+          return Response.json({ error: 'cwd is outside active session workspaces' }, { status: 403 });
+        }
+        const rev = validRevFromRequest(request);
+        if (rev === undefined) {
+          return Response.json({ error: 'missing or invalid rev query parameter' }, { status: 400 });
+        }
+        const file = fileFromRequest(request);
+        if (file.present && file.value === undefined) {
+          return Response.json({ error: 'invalid file query parameter' }, { status: 400 });
+        }
+        return Response.json(await revisionFor(cwd, rev, file.value), { headers: { 'cache-control': 'no-store' } });
+      },
+    }),
+  );
 
   return () => {
+    for (const disposer of routeDisposers) {
+      if (typeof disposer !== 'function') continue;
+      try {
+        void Promise.resolve((disposer as () => unknown)()).catch(() => undefined);
+      } catch {
+        // Cleanup must not throw.
+      }
+    }
+    routeDisposers.length = 0;
     overviewCache.clear();
     overviewInflight.clear();
     revisionCache.clear();

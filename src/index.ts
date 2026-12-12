@@ -12,6 +12,7 @@
  * @module dsh-jj
  */
 
+import { statSync } from 'node:fs';
 import { isAbsolute, resolve, sep } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type { VcsKind } from './types.ts';
@@ -167,21 +168,31 @@ export function apply(ctx: Context, config: JjPluginConfig = {}): void {
    *
    * A live Agent outlives its turn: the host resumes GUI sessions for the lifetime of
    * the app and does not dispose the Agent when the user switches away, so presence in
-   * `agents.roots()` alone cannot tell concurrent work from a chat the user opened
-   * earlier. `dsh-agent-loop` registers the `turnBoundary` session projection;
+   * `agents.list()` alone cannot tell concurrent work from a chat the user opened
+   * earlier. `dsh-agent` exposes `ctx.agents.turnBoundaryOf(session)` (replacing the
+   * deprecated `sessionProjections.stateOf(session, 'turnBoundary')`);
    * `openTurnStartSeq` is null between turns and a sequence number while a turn is open
    * (including one waiting for an approval or an answer). Reading it is synchronous and
    * adds no peer dependency: the lookup is contained, and a host without the projection
    * reports `undefined`, which keeps the guidance fail-open.
    */
   const sessionIsActive = (session: unknown): boolean | undefined => {
-    const projections = readService<{ stateOf?: (session: unknown, key: string) => unknown }>('sessionProjections');
-    if (typeof projections?.stateOf !== 'function') return undefined;
+    const agents = readService<{ turnBoundaryOf?: (session: unknown) => unknown }>('agents');
     let state: unknown;
-    try {
-      state = projections.stateOf(session, 'turnBoundary');
-    } catch {
-      return undefined;
+    if (typeof agents?.turnBoundaryOf === 'function') {
+      try {
+        state = agents.turnBoundaryOf(session);
+      } catch {
+        return undefined;
+      }
+    } else {
+      const projections = readService<{ stateOf?: (session: unknown, key: string) => unknown }>('sessionProjections');
+      if (typeof projections?.stateOf !== 'function') return undefined;
+      try {
+        state = projections.stateOf(session, 'turnBoundary');
+      } catch {
+        return undefined;
+      }
     }
     if (state === null || typeof state !== 'object') return undefined;
     const openTurnStartSeq = (state as { openTurnStartSeq?: unknown }).openTurnStartSeq;
@@ -193,11 +204,11 @@ export function apply(ctx: Context, config: JjPluginConfig = {}): void {
    * Enumerate the live TOP-LEVEL DSH sessions with their effective working directories
    * and whether each is inside an open turn.
    *
-   * `ctx.agents.roots()` returns independent user sessions only (subagents are created
-   * with an owning parent and therefore never appear here). This is what lets the prompt
-   * context tell whether another session is working in the same jj project, without a
-   * subprocess: the agent registry, `workingDirectory.get`, and the `turnBoundary`
-   * projection are all synchronous. Missing services (older hosts, headless assemblies)
+   * DSH 0.3.0 removed `ctx.agents.roots()`: top-level sessions are enumerated from
+   * `ctx.agents.list()` filtered by `isTopLevelSession(agent.session)` (with fallback to
+   * `roots()` for older test doubles). This lets the prompt context tell whether another
+   * session is working in the same jj project without a subprocess: the agent registry,
+   * `workingDirectory.get`, and `turnBoundaryOf` are all synchronous. Missing services
    * simply yield no detection; missing activity reporting stays fail-open in the prompt
    * context (a peer of unknown state is still treated as possibly parallel).
    */
@@ -211,6 +222,23 @@ export function apply(ctx: Context, config: JjPluginConfig = {}): void {
     const header = (session as { header?: { origin?: unknown; delegationDepth?: unknown } } | null | undefined)?.header;
     if (header?.origin === 'subagent') return false;
     return !(typeof header?.delegationDepth === 'number' && header.delegationDepth > 0);
+  };
+  /** Enumerate live top-level agents from `ctx.agents.list()` (or legacy `roots()`). */
+  const topLevelAgents = (): readonly { session?: unknown }[] => {
+    const agents = readService<{
+      list?: () => readonly { session?: unknown }[];
+      roots?: () => readonly { session?: unknown }[];
+    }>('agents');
+    try {
+      if (typeof agents?.list === 'function') {
+        const listed = agents.list();
+        return Array.isArray(listed) ? listed.filter((entry) => isTopLevelSession(entry?.session)) : [];
+      }
+      const roots = agents?.roots?.();
+      return Array.isArray(roots) ? roots : [];
+    } catch {
+      return [];
+    }
   };
   /**
    * Read the effective DSH file-sandbox mode for one session when `sandboxPolicy` is mounted.
@@ -267,7 +295,7 @@ export function apply(ctx: Context, config: JjPluginConfig = {}): void {
    * Live top-level sessions, both in this process and in other `dsh` processes.
    *
    * In-process agents are authoritative for activity and directory state, so every
-   * session already observed via `agents.roots()` is excluded when reading disk
+   * session already observed via `topLevelAgents()` is excluded when reading disk
    * heartbeats (preventing an idle peer's earlier `active: true` file from shadowing
    * its live `turnBoundary` state). Sessions in other processes are known from the
    * repository heartbeat files, which each session refreshes on assembly and marks
@@ -278,15 +306,9 @@ export function apply(ctx: Context, config: JjPluginConfig = {}): void {
     const inProcessIds = new Set<string>();
     const currentId = sessionIdOf(current);
     if (currentId !== undefined) inProcessIds.add(currentId);
-    const agents = readService<{ roots?: () => readonly { session?: unknown }[] }>('agents');
-    let roots: readonly { session?: unknown }[] | undefined;
-    try {
-      roots = agents?.roots?.();
-    } catch {
-      roots = [];
-    }
+    const roots = topLevelAgents();
     const workingDirectory = readService<{ get?: (session: unknown) => unknown }>('workingDirectory');
-    if (Array.isArray(roots) && typeof workingDirectory?.get === 'function') {
+    if (typeof workingDirectory?.get === 'function') {
       for (const entry of roots) {
         const session = entry?.session;
         if (session === undefined) continue;
@@ -460,7 +482,7 @@ export function apply(ctx: Context, config: JjPluginConfig = {}): void {
         }
         return;
       }
-      if (event.type === 'working-directory/change') {
+      if (event.type === 'workspace-root/change' || event.type === 'working-directory/change') {
         const nextCwd =
           event.data !== null && typeof event.data === 'object' ? (event.data as { cwd?: unknown }).cwd : undefined;
         if (typeof nextCwd !== 'string' || nextCwd.length === 0) return;
@@ -487,6 +509,204 @@ export function apply(ctx: Context, config: JjPluginConfig = {}): void {
       'dsh-jj: session heartbeats',
     );
   }
+  // Linked jj workspaces under `workspace-write` (DSH 0.3.0): the sandbox root follows
+  // the Session's current working directory, so moving into `/tmp/<repo>-<ws>` leaves the
+  // shared `.jj/repo` (and colocated `.git`) outside `workspaceRoot`. Mirror DSH's own
+  // `sandbox-policy-git`: register writable-root grants for the Session's ORIGINAL
+  // project's `.jj/repo` (and colocated `.git`) whenever the Session works in a linked
+  // workspace of that exact repository, and release them when it leaves or disposes.
+  // Binding against immutable `session.header.cwd` prevents a forged `.jj/repo` pointer
+  // inside a writable workspace from escalating to an unrelated directory.
+  const isRealDirectory = (dir: string): boolean => {
+    try {
+      return statSync(dir).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  const isOutsideRoot = (dir: string, root: string): boolean => {
+    const prefix = root === sep ? sep : `${root}${sep}`;
+    return dir !== root && !dir.startsWith(prefix);
+  };
+  const linkedRepoGrantDirs = (session: unknown, cwd: string): readonly string[] => {
+    const headerCwd = (session as { header?: { cwd?: unknown } } | null | undefined)?.header?.cwd;
+    if (typeof headerCwd !== 'string' || !isAbsolute(headerCwd) || !isAbsolute(cwd)) return [];
+    const origin = sniffVcsSync(headerCwd);
+    const current = sniffVcsSync(cwd);
+    if (
+      !origin.kind.startsWith('jj-') ||
+      !current.kind.startsWith('jj-') ||
+      origin.jjRepoPath === undefined ||
+      current.jjRepoPath === undefined
+    ) {
+      return [];
+    }
+    const originRepo = canonicalWorkspacePath(resolve(origin.jjRepoPath));
+    const currentRepo = canonicalWorkspacePath(resolve(current.jjRepoPath));
+    if (currentRepo !== originRepo) return [];
+    const currentRoot = canonicalWorkspacePath(resolve(current.jjRoot ?? cwd));
+    const dirs: string[] = [];
+    if (isOutsideRoot(originRepo, currentRoot) && isRealDirectory(originRepo)) dirs.push(originRepo);
+    if (origin.kind === 'jj-colocated' && origin.gitDir !== undefined) {
+      const originGitDir = canonicalWorkspacePath(resolve(origin.gitDir));
+      if (originGitDir !== originRepo && isOutsideRoot(originGitDir, currentRoot) && isRealDirectory(originGitDir)) {
+        dirs.push(originGitDir);
+      }
+    }
+    return dirs;
+  };
+  const hasSandboxGrantSupport = (): boolean => {
+    const policy = readService<{ registerWritableRoot?: unknown }>('sandboxPolicy');
+    return typeof policy?.registerWritableRoot === 'function';
+  };
+  const installLinkedWorkspaceGrants = (): (() => void) => {
+    const policy = readService<{ registerWritableRoot?: (session: unknown, dir: string) => () => void }>(
+      'sandboxPolicy',
+    );
+    if (typeof policy?.registerWritableRoot !== 'function') return () => {};
+    const registerWritableRoot = policy.registerWritableRoot.bind(policy);
+    interface SessionGrantRecord {
+      readonly root: string;
+      readonly dirs: readonly string[];
+      readonly disposers: readonly (() => void)[];
+    }
+    const grants = new WeakMap<object, SessionGrantRecord>();
+    const activeDisposers = new Set<() => void>();
+    const releaseSessionGrants = (session: unknown): void => {
+      if (typeof session !== 'object' || session === null) return;
+      const existing = grants.get(session);
+      if (existing === undefined) return;
+      grants.delete(session);
+      for (const dispose of existing.disposers) {
+        activeDisposers.delete(dispose);
+        try {
+          dispose();
+        } catch {
+          // Cleanup must not throw.
+        }
+      }
+    };
+    const syncSessionGrants = (session: unknown, cwd: unknown): void => {
+      if (typeof session !== 'object' || session === null) return;
+      if (typeof cwd !== 'string' || cwd.length === 0) {
+        releaseSessionGrants(session);
+        return;
+      }
+      let dirs: readonly string[];
+      try {
+        dirs = linkedRepoGrantDirs(session, cwd);
+      } catch {
+        dirs = [];
+      }
+      const existing = grants.get(session);
+      if (
+        existing !== undefined &&
+        existing.root === cwd &&
+        existing.dirs.length === dirs.length &&
+        existing.dirs.every((dir, index) => dir === dirs[index])
+      ) {
+        return;
+      }
+      releaseSessionGrants(session);
+      if (dirs.length === 0) return;
+      const disposers: (() => void)[] = [];
+      for (const dir of dirs) {
+        try {
+          const dispose = registerWritableRoot(session, dir);
+          if (typeof dispose === 'function') {
+            disposers.push(dispose);
+            activeDisposers.add(dispose);
+          }
+        } catch {
+          // A dying fiber or unsupported directory degrades without breaking the Session.
+        }
+      }
+      if (disposers.length > 0) grants.set(session, { root: cwd, dirs, disposers });
+    };
+    const currentCwdOf = (session: unknown): string | undefined => {
+      const wd = readService<{ get?: (session: unknown) => unknown }>('workingDirectory');
+      try {
+        const value = wd?.get?.(session);
+        if (typeof value === 'string' && value.length > 0) return value;
+      } catch {
+        // Fall back to header cwd.
+      }
+      const headerCwd = (session as { header?: { cwd?: unknown } } | null | undefined)?.header?.cwd;
+      return typeof headerCwd === 'string' && headerCwd.length > 0 ? headerCwd : undefined;
+    };
+    // Sync any already-live agents immediately (the runtime row may load after sessions exist).
+    const agents = readService<{ list?: () => readonly { session?: unknown }[] }>('agents');
+    try {
+      const listed = agents?.list?.();
+      if (Array.isArray(listed)) {
+        for (const entry of listed) {
+          if (entry?.session !== undefined) syncSessionGrants(entry.session, currentCwdOf(entry.session));
+        }
+      }
+    } catch {
+      // Optional service.
+    }
+    const listenerDisposers: (() => void)[] = [];
+    const addListener = (event: string, listener: (...args: unknown[]) => unknown): void => {
+      if (typeof listen !== 'function') return;
+      try {
+        const dispose = listen.call(ctx, event, listener);
+        if (typeof dispose === 'function') listenerDisposers.push(dispose as () => void);
+      } catch {
+        // Ignore unsupported listener APIs on bare test doubles.
+      }
+    };
+    addListener('agent/created', (...args: unknown[]) => {
+      const payload = args[0] as { agent?: { session?: unknown } } | undefined;
+      const session = payload?.agent?.session;
+      if (session !== undefined) syncSessionGrants(session, currentCwdOf(session));
+      return undefined;
+    });
+    addListener('working-directory/access', async (...args: unknown[]) => {
+      const request = args[0] as { agent?: { session?: unknown } } | undefined;
+      const next = args[1] as (() => Promise<unknown>) | undefined;
+      const directory = typeof next === 'function' ? await next() : undefined;
+      if (request?.agent?.session !== undefined && typeof directory === 'string') {
+        syncSessionGrants(request.agent.session, directory);
+      }
+      return directory;
+    });
+    addListener('session/event', (...args: unknown[]) => {
+      const session = args[0];
+      const event = args[1] as { type?: unknown; data?: unknown } | undefined;
+      if (session === undefined || event === undefined) return;
+      if (event.type === 'workspace-root/change' || event.type === 'working-directory/change') {
+        const nextCwd =
+          event.data !== null && typeof event.data === 'object' ? (event.data as { cwd?: unknown }).cwd : undefined;
+        syncSessionGrants(session, nextCwd);
+      }
+    });
+    addListener('agent/disposed', (...args: unknown[]) => {
+      const payload = args[0] as { agent?: { session?: unknown } } | undefined;
+      releaseSessionGrants(payload?.agent?.session);
+    });
+    addListener('session/disposed', (...args: unknown[]) => {
+      releaseSessionGrants(args[0]);
+    });
+    return () => {
+      for (const dispose of listenerDisposers) {
+        try {
+          dispose();
+        } catch {
+          // Cleanup must not throw.
+        }
+      }
+      listenerDisposers.length = 0;
+      for (const dispose of activeDisposers) {
+        try {
+          dispose();
+        } catch {
+          // Cleanup must not throw.
+        }
+      }
+      activeDisposers.clear();
+    };
+  };
   // The service set of a profile is not ordered: the Cordis loader boots every bundle
   // row concurrently and a row only waits for the services it declares in `inject`.
   // Reading `systemPrompt` once during `apply` would silently skip the jj session
@@ -500,9 +720,33 @@ export function apply(ctx: Context, config: JjPluginConfig = {}): void {
     const service = readService<{ context?: unknown }>('systemPrompt');
     return typeof service?.context === 'function';
   };
-  const inject = (ctx as unknown as { inject?: (names: readonly string[], callback: () => () => void) => unknown })
-    .inject;
+  const inject = (
+    ctx as unknown as { inject?: (names: readonly string[], callback: (subCtx?: unknown) => unknown) => unknown }
+  ).inject;
   const effect = (ctx as unknown as { effect?: (body: () => () => void, label?: string) => unknown }).effect;
+  if (hasSandboxGrantSupport() || typeof inject !== 'function') {
+    if (typeof effect === 'function') {
+      effect.call(ctx, installLinkedWorkspaceGrants, 'dsh-jj: linked workspace sandbox grants');
+    }
+  } else {
+    try {
+      inject.call(ctx, ['sandboxPolicy'], (subCtx?: unknown) => {
+        const dispose = installLinkedWorkspaceGrants();
+        const subEffect = (subCtx as { effect?: (body: () => () => void, label?: string) => unknown } | undefined)
+          ?.effect;
+        if (typeof subEffect === 'function') {
+          subEffect.call(subCtx, () => dispose, 'dsh-jj: linked workspace sandbox grants');
+        } else if (typeof effect === 'function') {
+          effect.call(ctx, () => dispose, 'dsh-jj: linked workspace sandbox grants');
+        }
+        return dispose;
+      });
+    } catch {
+      if (typeof effect === 'function') {
+        effect.call(ctx, installLinkedWorkspaceGrants, 'dsh-jj: linked workspace sandbox grants');
+      }
+    }
+  }
   if (systemPromptAvailable() || typeof inject !== 'function') {
     // Available now, or no child-fiber support (bare test doubles): the original eager
     // registration. A missing systemPrompt makes `installJjPromptContext` a no-op.
@@ -540,11 +784,8 @@ export function apply(ctx: Context, config: JjPluginConfig = {}): void {
         // Optional service.
       }
       try {
-        const roots = readService<{ roots?: () => readonly { session?: unknown }[] }>('agents')?.roots?.();
-        if (Array.isArray(roots)) {
-          for (const entry of roots) {
-            if (entry?.session !== undefined) liveSessions.push(entry.session);
-          }
+        for (const entry of topLevelAgents()) {
+          if (entry?.session !== undefined) liveSessions.push(entry.session);
         }
       } catch {
         // Optional service.
@@ -599,15 +840,8 @@ export function apply(ctx: Context, config: JjPluginConfig = {}): void {
     };
     /** Read-only snapshot of in-process top-level sessions for workspace status badges. */
     const panelLiveSessions = (): readonly JjPanelLiveSession[] => {
-      const agents = readService<{ roots?: () => readonly { session?: unknown }[] }>('agents');
       const workingDirectory = readService<{ get?: (session: unknown) => unknown }>('workingDirectory');
-      let roots: readonly { session?: unknown }[] | undefined;
-      try {
-        roots = agents?.roots?.();
-      } catch {
-        roots = [];
-      }
-      if (!Array.isArray(roots)) return [];
+      const roots = topLevelAgents();
       const observations: JjPanelLiveSession[] = [];
       for (const entry of roots) {
         const session = entry?.session;
