@@ -49,7 +49,16 @@ export interface GuardExecutionLike {
   readonly arguments?: unknown;
   readonly agent?: unknown;
   readonly callId?: unknown;
+  readonly token?: symbol;
+  /** DSH sets this outside the tool arguments only for a non-local call. */
+  readonly host?: { readonly id: string; readonly cwd?: string };
   readonly signal?: unknown;
+}
+
+/** DSH mints a new symbol per execution, including nested calls with identical wire ids. */
+function executionKey(execution: GuardExecutionLike | undefined): symbol | string | undefined {
+  if (typeof execution?.token === 'symbol') return execution.token;
+  return typeof execution?.callId === 'string' ? execution.callId : undefined;
 }
 
 /** Structural view of the jj service the guard uses for warm/peek. */
@@ -580,9 +589,9 @@ export function installGitConfusionGuard(
   const warmExplicit = guardOptions.warm;
 
   const warnings: GitConfusionGuardWarning[] = [];
-  const decisions = new Map<string, string | undefined>();
-  /** callId → model-visible jj-preference notice for a git write that warn mode ALLOWED. */
-  const preferenceNotices = new Map<string, string>();
+  const decisions = new Map<symbol | string, string | undefined>();
+  /** Model-visible jj preference for a Git write allowed by warn mode. */
+  const preferenceNotices = new Map<symbol | string, string>();
   const emittedNotices = new Set<string>();
   const headOperations = new Map<string, string>();
 
@@ -1016,9 +1025,10 @@ export function installGitConfusionGuard(
         if (resolved.guardMutatingGit === 'warn') {
           observe(execution.name, commandLine, finding);
           // Preference policy: the command runs, and the model is told to prefer jj.
-          if (typeof execution.callId === 'string') {
+          const key = executionKey(execution);
+          if (key !== undefined) {
             if (preferenceNotices.size > 200) preferenceNotices.clear();
-            preferenceNotices.set(execution.callId, buildGitPreferenceNotice(invocation, descriptor));
+            preferenceNotices.set(key, buildGitPreferenceNotice(invocation, descriptor));
           }
           continue;
         }
@@ -1071,9 +1081,24 @@ export function installGitConfusionGuard(
 
   const check = (execution: GuardExecutionLike): string | undefined => {
     if (typeof execution?.name !== 'string' || execution.name.length === 0) return undefined;
-    const callId = execution.callId;
-    if (typeof callId === 'string' && decisions.has(callId)) return decisions.get(callId);
     try {
+      if (execution.host !== undefined) {
+        // The remote cwd has no meaning on this machine. Keep syntax-only
+        // protections without probing local files or guessing workspace ownership.
+        if (!resolved.guardTools.includes(execution.name)) return undefined;
+        const command = readCommandLine(asRecord(execution.arguments));
+        if (command === undefined) return undefined;
+        const blocked = classifyJjInvocation(command).invocations.find(
+          (invocation) =>
+            invocation.scope === 'destructive' ||
+            (invocation.subcommand === 'workspace forget' && (invocation.targetWorkspaces?.length ?? 0) > 0),
+        );
+        return blocked === undefined
+          ? undefined
+          : `Blocked: \`jj ${blocked.subcommand}\` can discard work or unregister a workspace on a remote host. Inspect the target with \`jj status\` and \`jj workspace list\` first.`;
+      }
+      const key = executionKey(execution);
+      if (key !== undefined && decisions.has(key)) return decisions.get(key);
       return decide(execution, asRecord(execution.arguments));
     } catch {
       // The guard never breaks a tool call; a failure is fail-open (contract §8.1).
@@ -1087,6 +1112,7 @@ export function installGitConfusionGuard(
   if (typeof on === 'function' && (service !== undefined || warmExplicit !== undefined)) {
     try {
       const result = on('tools/pre-execute', async (execution, next) => {
+        if (execution?.host !== undefined) return next();
         try {
           const args = asRecord(execution.arguments);
           if (resolved.guardTools.includes(execution.name) || WORKTREE_TOOL_NAMES.has(execution.name)) {
@@ -1117,8 +1143,9 @@ export function installGitConfusionGuard(
             } else if (warmExplicit !== undefined) {
               await warmExplicit(cwd);
             }
-            if (typeof execution.callId === 'string') {
-              decisions.set(execution.callId, decide(execution, args));
+            const key = executionKey(execution);
+            if (key !== undefined) {
+              decisions.set(key, decide(execution, args));
               // Bound the decision cache: post-execute normally deletes the entry,
               // but a host that skips that event must not grow it forever.
               if (decisions.size > 512) {
@@ -1141,6 +1168,7 @@ export function installGitConfusionGuard(
   // ---- post-execute listener: make the jj preference MODEL-VISIBLE without blocking.
   // A jj workspace prefers jj; it does not forbid git. When warn mode let a git write
   // through, its own output would never mention jj, so the notice is appended here.
+  let postDispose: (() => void) | undefined;
   const onPost = host.on;
   if (typeof onPost === 'function') {
     try {
@@ -1148,13 +1176,15 @@ export function installGitConfusionGuard(
         'tools/post-execute',
         async (execution: GuardExecutionLike, result: unknown, next: () => Promise<unknown>) => {
           const decision = (await next()) as { kind?: string; content?: unknown } | undefined;
-          const callId = execution?.callId;
+          if (execution?.host !== undefined) return decision;
+          const key = executionKey(execution);
+          if (key === undefined) return decision;
           // The synchronous guard may consult the precomputed decision once per
           // call; once the tool finished the entry is no longer needed.
-          if (typeof callId === 'string') decisions.delete(callId);
-          const notice = typeof callId === 'string' ? preferenceNotices.get(callId) : undefined;
+          decisions.delete(key);
+          const notice = preferenceNotices.get(key);
+          preferenceNotices.delete(key);
           if (notice === undefined || decision === undefined || decision.kind !== 'accept') return decision;
-          if (typeof callId === 'string') preferenceNotices.delete(callId);
           const existing = Array.isArray(decision.content)
             ? decision.content
             : Array.isArray((result as { content?: unknown } | undefined)?.content)
@@ -1163,7 +1193,7 @@ export function installGitConfusionGuard(
           return { ...decision, content: [...existing, { type: 'text', text: notice }] };
         },
       );
-      if (typeof postResult === 'function' && warmDispose === undefined) warmDispose = postResult as () => void;
+      if (typeof postResult === 'function') postDispose = postResult as () => void;
     } catch {
       // A host without post-execute support simply keeps git allowed and silent.
     }
@@ -1176,6 +1206,7 @@ export function installGitConfusionGuard(
     disposed = true;
     disposeGuard();
     warmDispose?.();
+    postDispose?.();
   };
 
   const handle = dispose as GitConfusionGuardHandle & Record<string, unknown>;

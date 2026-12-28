@@ -98,6 +98,50 @@ test('deny: `-C` and `cd` retarget the effective directory', async (t) => {
   assert.equal(typeof harness.runGuard(bash(`cd ${native} && git commit -m x`, colo)), 'string');
 });
 
+test('a bound shell never consults the local checkout or consumes its guard notice', async (t) => {
+  const fx = makeFixture(t, 'dsh-jj-guard-host');
+  const colo = await initJjColocated(fx.run, fx.path('colo'));
+  const harness = createGuardContext();
+  const warmed: string[] = [];
+  const guard = install(harness, {
+    config: { defaultCwd: colo },
+    warm: (cwd) => {
+      warmed.push(cwd);
+    },
+  });
+  const local = { ...bash('git commit -m example', colo), callId: 'same-id', token: Symbol('local') };
+  const remote = { ...local, token: Symbol('remote'), host: { id: 'other', cwd: colo } };
+  const after = async (exec: GuardExecutionLike): Promise<HarnessToolResult> => {
+    const listener = harness.listeners.get('tools/post-execute')![0];
+    return (await listener(exec, { content: [] }, async () => ({ kind: 'accept' }))) as HarnessToolResult;
+  };
+  assert.equal(await harness.runPipeline(remote), undefined);
+  assert.deepEqual(warmed, []);
+  assert.deepEqual(guard.warnings(), []);
+  assert.match(harness.runGuard({ ...remote, ...bash('jj workspace remove sibling') }) ?? '', /Blocked/);
+  assert.match(harness.runGuard({ ...remote, ...bash('jj workspace forget sibling') }) ?? '', /Blocked/);
+  assert.equal(await harness.runPipeline(local), undefined);
+  assert.deepEqual(warmed, [colo]);
+  assert.deepEqual(await after(remote), { kind: 'accept' });
+  assert.deepEqual(await after({ ...local, token: Symbol('unrelated') }), { kind: 'accept' });
+  assert.match((await after(local)).content?.[0]?.text ?? '', /prefers jj/);
+  guard.dispose();
+  assert.equal(harness.listeners.get('tools/pre-execute')?.length, 0);
+  assert.equal(harness.listeners.get('tools/post-execute')?.length, 0);
+});
+
+test('local guard decisions follow the execution token and ignore host-shaped arguments', async (t) => {
+  const fx = makeFixture(t, 'dsh-jj-guard-token');
+  const colo = await initJjColocated(fx.run, fx.path('colo'));
+  const harness = createGuardContext();
+  install(harness, { config: { guardMutatingGit: 'deny', defaultCwd: colo }, warm: () => {} });
+  const call = { name: 'bash', callId: 'shared', token: Symbol('one'), arguments: { command: 'git status' } };
+  assert.equal(await harness.runPipeline(call), undefined);
+  const other = { ...call, token: Symbol('two'), arguments: { command: 'git commit -m x', host: { id: 'other' } } };
+  assert.match(harness.runGuard(other) ?? '', /^Blocked/);
+  assert.match(harness.runGuard({ ...other, ...bash('jj workspace remove sibling') }) ?? '', /^Blocked/);
+});
+
 test('deny: guardTools limits which tools are inspected', async (t) => {
   const fx = makeFixture(t, 'dsh-jj-guard-tools');
   const colo = await initJjColocated(fx.run, fx.path('colo'));
