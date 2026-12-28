@@ -51,6 +51,7 @@ import { createChangesService, createEmptyChangesService } from './changes-servi
 import { createJjChangesReader } from './changes-jj.ts';
 import { TurnChangesRecorder, type ChangesSessionLike } from './changes-recorder.ts';
 import { sniffVcsSync } from './detect.ts';
+import { isRemoteOnlySession } from './policies.ts';
 import type { JjRunResult, RunJjOptions, VcsSniff } from './types.ts';
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -373,6 +374,7 @@ export async function apply(ctx: Context, config: ChangesConfig = {}): Promise<v
           if (initialCwd !== undefined) sessionCwds.set(id, initialCwd);
         }
         if (event.type === 'turn/start') {
+          if (isRemoteOnlySession(session, (key) => ctx.get(key, false))) return;
           const turn = turnField(event.data);
           const cwd = sessionCwds.get(id);
           if (turn === undefined || cwd === undefined) return;

@@ -793,9 +793,12 @@ test('initial turn prefers live workingDirectory.get over header.cwd and skips b
   const entry = await import('../src/changes.ts');
   const ctx = new Context();
   const jjConfig = writeJjConfig(fx.root);
-  provide(ctx, 'subprocess', createFakeSubprocess({ JJ_CONFIG: jjConfig }));
+  const spawns: string[] = [];
+  provide(ctx, 'subprocess', createFakeSubprocess({ JJ_CONFIG: jjConfig }, { spawns }));
   provide(ctx, 'fs', { processPath: (target: unknown) => String(target) });
-  provide(ctx, 'workingDirectory', { get: () => sibling });
+  let remoteHost: { id: string; cwd: string } | undefined;
+  provide(ctx, 'workingDirectory', { get: () => sibling, host: () => remoteHost });
+  provide(ctx, 'execHostPolicy', { canSwitchHosts: () => false });
   provideJjRuntime(ctx);
   await entry.apply(ctx, {});
   const service = ctx.get('workspaceChanges', false) as WorkspaceChangesLike;
@@ -833,4 +836,18 @@ test('initial turn prefers live workingDirectory.get over header.cwd and skips b
   assert.ok(changeEvent !== undefined);
   const summary = service.summary(session.id, changeEvent.seq);
   assert.ok(summary?.files.some((file) => file.path.endsWith('resumed.txt')));
+
+  const priorSpawns = spawns.length;
+  remoteHost = { id: 'ssh-box', cwd: '/remote' };
+  session.append('workspace-root/change', { cwd: sibling, host: remoteHost });
+  session.append('turn/start', { turn: 2 });
+  session.append('tool/result', { turn: 2, step: 1 });
+  await dispatchSerial(ctx, 'agent/turn-stopping', { agent: { session }, turn: 2 });
+  session.append('turn/end', { turn: 2 });
+  await tick();
+  assert.equal(
+    spawns.slice(priorSpawns).some((line) => /\bjj\b/.test(line)),
+    false,
+    'remote-only turns never snapshot the local anchor',
+  );
 });
