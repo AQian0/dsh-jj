@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Jujutsu (jj) 工具",
-    "description": "24 个 jj 原生模型工具，覆盖状态查看、提交与修正折叠、撤销与操作日志、bookmark、rebase、workspace 管理及一键收尾集成，对齐宿主沙箱与审批策略。"
+    "description": "24 个 jj 原生工具，覆盖状态、提交、撤销、书签、变基、工作区管理与收尾集成。遵循宿主审批策略，支持 PTC 父调用的临时沙箱授权。"
   }
 }

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Jujutsu (jj) 守卫",
-    "description": "在 jj 工作区提示或拒绝 mutating git，并保护 jj workspace 与仓库级操作。"
+    "description": "在本机 jj 工作区提示或拒绝 Git 写操作，保护 jj 工作区与仓库级操作。远程命令不会触发本机仓库探测。"
   }
 }

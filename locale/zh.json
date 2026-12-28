@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Jujutsu (jj) 支持",
-    "description": "为 DeepSeek Harness 提供 Jujutsu (jj) 原生支持：仓库识别、防 git 混淆、提交与多会话协作指引、jj 原生工具及只读 Web 面板。"
+    "description": "为 DeepSeek Harness 0.4 提供 Jujutsu (jj) 仓库识别、Git 命令守卫、提交与多会话协作指引、jj 原生工具及只读 Web 面板。"
   }
 }

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Jujutsu (jj) guard",
-    "description": "Warns or blocks mutating git in jj workspaces, and protects jj workspace and repository-wide operations."
+    "description": "Warns about or blocks Git writes in local jj workspaces and protects workspace and repository operations. Remote commands skip local repository detection."
   }
 }

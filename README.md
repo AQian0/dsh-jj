@@ -15,7 +15,7 @@
 
 ## 安装
 
-需要 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（v0.3.x，`^0.3.0-rc.1`）和 `jj` CLI（≥ 0.47.1，需在 `PATH` 中或通过 `jjCommand` 指定）。无额外运行时依赖。
+需要 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 0.4 系列（`^0.4.0-rc.1`）和 `jj` CLI（≥ 0.47.1，需在 `PATH` 中或通过 `jjCommand` 指定）。无额外运行时依赖。仍使用 DSH 0.3 的项目可保留插件 `v0.9.0`。
 
 **从 npm 安装**：
 
@@ -75,7 +75,15 @@ dsh plugin --profile <profile> add @aqian0/dsh-jj
 | `jj_workspace_cleanup`                        | 注销本会话临时 workspace 或回收孤儿 workspace（不删目录）          |
 | `jj_workspace_update_stale`                   | 恢复 stale 工作副本                                                |
 
-非 jj 目录会明确拒绝工具调用。全部工具对齐宿主 `sandboxPolicy` 与审批流程：`read-only` 下只读与切换工具零快照写盘，写操作需审批；`workspace-write` 下向默认可写范围外创建或切换工作区需审批。
+非 jj 目录会明确拒绝工具调用。全部工具遵循宿主 `sandboxPolicy` 与审批流程。在 `read-only` 下，只读与切换工具不写快照，写操作需审批。在 `workspace-write` 下，向默认可写范围外创建或切换工作区需审批。
+
+DSH 0.4 的 PTC 程序可以为嵌套工具调用取得临时沙箱授权。插件通过父执行令牌解析权限，授权结束后恢复会话策略。两个调用即使使用相同的 `callId`，也不会共用审批结果。
+
+### 执行主机
+
+`jj_*` 工具操作本机仓库。会话只能使用远程主机时，插件会停用本机 jj 指引、心跳和变更快照，并释放关联工作区的本机元数据写入授权。允许在主机之间切换时，本机功能仍可用。
+
+绑定远程主机的 Shell 命令不会触发本机仓库探测或 Git 偏好提示。守卫仍按命令本身拦截破坏性 jj 操作和无法核实归属的具名 `jj workspace forget`。
 
 ## 配置
 
@@ -122,7 +130,7 @@ dsh plugin --profile <profile> add @aqian0/dsh-jj
 - **Linux `bwrap` 沙箱**：`bash` 在 `bwrap` 下使用私有 `/tmp`；若需在隔离工作区执行 shell 构建，可经审批将 workspace 建在仓库同级目录。
 - **集成与推送**：`jj_handoff` 不会自动合并两个并行栈，也不会自动 `push`；已推送或不可变提交不支持 `jj_amend`。
 - **工作区清理**：`jj_workspace_cleanup` 只注销插件创建的干净工作区且不删目录，其它工作区需手动 `jj workspace forget`。
-- **上游与变更卡片**：`.jj` 项目根标记仅 headless / CLI profile 生效（DSH 0.3.0 的 Web preset 各自独立挂载 `agent-instructions`，插件不覆盖上游 preset 以避免锁死工具表）；jj-native 下项目级 skill 查找依赖上游 `.git` 定位。变更卡片仅在有工具调用的回合出现，超过 `snapshot.max-new-file-size` 的新文件仅标「过大」无逐行对比。
+- **上游与变更卡片** DSH 0.4 的 Web preset 各自独立挂载 `agent-instructions`。插件保留上游 preset 的工具表，因此 `.jj` 项目根标记仅在 headless / CLI profile 生效。jj-native 下项目级 skill 查找依赖上游 `.git` 定位。变更卡片仅在有工具调用的回合出现，超过 `snapshot.max-new-file-size` 的新文件仅标「过大」无逐行对比。
 
 ## 开发
 

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Jujutsu (jj) support",
-    "description": "First-class Jujutsu (jj) support for DeepSeek Harness: repository detection, git-confusion guard, commit and multi-session guidance, jj-native tools, and a read-only Web panel."
+    "description": "Adds Jujutsu (jj) repository detection, Git command guards, commit and multi-session guidance, native jj tools and a read-only Web panel to DeepSeek Harness 0.4."
   }
 }

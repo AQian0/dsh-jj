@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Jujutsu (jj) tools",
-    "description": "24 jj-native model tools covering status, commits and amendments, undo and op log, bookmarks, rebase, workspace management, and one-call hand-off integration, aligned with host sandbox and approval policies."
+    "description": "24 native jj tools for status, commits, undo, bookmarks, rebasing, workspaces and hand-off. They respect host approvals and inherit temporary sandbox grants from the enclosing PTC execution."
   }
 }

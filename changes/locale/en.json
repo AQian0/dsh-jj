@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Jujutsu (jj) change recording",
-    "description": "Tracks per-turn changed files and line counts from jj working-copy snapshots for the Web changed-files card; non-jj sessions keep the built-in recorder."
+    "description": "Tracks per-turn files and line counts for the Web changes card. Remote-only sessions skip local jj snapshots. Non-jj sessions keep the built-in recorder."
   }
 }
