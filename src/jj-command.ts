@@ -53,6 +53,18 @@ export class JjError extends Error {
   }
 }
 
+// DSH strips names containing KEY, leaving Git's count and indexed values
+// without their matching keys. Both Git and jj reject this partial config.
+const NUMBERED_GIT_CONFIG = /^GIT_CONFIG_(?:COUNT|(?:KEY|VALUE)_\d+)$/i;
+
+function vcsParentEnv(): Record<string, string> {
+  const env = scrubbedParentEnv();
+  for (const key of Object.keys(env)) {
+    if (NUMBERED_GIT_CONFIG.test(key)) delete env[key];
+  }
+  return env;
+}
+
 /**
  * Environment layered onto every jj call (never carries credentials).
  *
@@ -68,7 +80,7 @@ export class JjError extends Error {
  */
 export function jjNonInteractiveEnv(extra: Readonly<Record<string, string>> = {}): Record<string, string> {
   return {
-    ...scrubbedParentEnv(),
+    ...vcsParentEnv(),
     NO_COLOR: '1',
     GIT_TERMINAL_PROMPT: '0',
     GIT_PAGER: 'cat',
@@ -227,6 +239,11 @@ async function runSpawned(
     if (options.signal?.aborted !== true) timedOut = true;
   });
   try {
+    // The DSH provider merges a fresh parent environment under this spec.
+    // Explicit undefined entries remove inherited values on that second merge.
+    for (const key of Object.keys(process.env)) {
+      if (NUMBERED_GIT_CONFIG.test(key) && !Object.hasOwn(env, key)) env[key] = undefined;
+    }
     const handle = ctx.subprocess.spawn({
       argv,
       cwd: options.cwd,
@@ -347,7 +364,7 @@ export function createRunGit(ctx: Context, config: ResolvedJjConfig): RunJj {
   return async (options: RunJjOptions): Promise<JjRunResult> => {
     const argv = [options.jjCommand || config.gitCommand, ...options.argv];
     const env = {
-      ...scrubbedParentEnv(),
+      ...vcsParentEnv(),
       NO_COLOR: '1',
       GIT_TERMINAL_PROMPT: '0',
       GIT_PAGER: 'cat',

@@ -8,9 +8,10 @@
  * deadline, termination when `done` rejects, synchronous spawn refusal, and
  * every `classifyJjFailure` / `jjErrorMessage` branch.
  */
-import { test } from 'vite-plus/test';
+import { test, vi } from 'vite-plus/test';
 import assert from 'node:assert/strict';
 import type { Context } from '@deepseek-ai/cordis';
+import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess';
 import type {
   SubprocessHandle,
   SubprocessOutcome,
@@ -24,6 +25,7 @@ import {
   createRunGit,
   createRunJj,
   jjErrorMessage,
+  jjNonInteractiveEnv,
   runJjChecked,
   type JjErrorCode,
   type JjRunResult,
@@ -282,6 +284,40 @@ test('createRunJj: spawns the documented non-interactive command with bounded co
   assert.equal(spec.env?.NO_COLOR, '1');
   assert.equal(spec.env?.GIT_TERMINAL_PROMPT, '0');
   assert.equal(spec.env?.PAGER, 'cat');
+});
+
+test('jj and Git discard incomplete numbered Git config after the DSH environment scrub', async () => {
+  vi.stubEnv('GIT_CONFIG_COUNT', '1');
+  vi.stubEnv('GIT_CONFIG_KEY_0', 'user.name');
+  vi.stubEnv('GIT_CONFIG_VALUE_0', 'inherited');
+  vi.stubEnv('GIT_CONFIG_VALUE_14', 'orphan');
+  try {
+    const parent = scrubbedParentEnv();
+    assert.equal(parent.GIT_CONFIG_KEY_0, undefined);
+    const standalone = jjNonInteractiveEnv();
+    assert.equal(standalone.GIT_CONFIG_COUNT, undefined);
+    assert.equal(standalone.GIT_CONFIG_VALUE_0, undefined);
+    for (const create of [createRunJj, createRunGit]) {
+      const fake = fakeSubprocess();
+      const run = create(fake.ctx, CONFIG);
+      await run({ cwd: '/repo', argv: ['--version'] });
+      // DSH merges the spawn spec over a second copy of the scrubbed parent.
+      const child = { ...parent, ...fake.spawns[0].spec.env };
+      assert.equal(child.GIT_CONFIG_COUNT, undefined);
+      assert.equal(child.GIT_CONFIG_KEY_0, undefined);
+      assert.equal(child.GIT_CONFIG_VALUE_0, undefined);
+      assert.equal(child.GIT_CONFIG_VALUE_14, undefined);
+      const env = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'user.name', GIT_CONFIG_VALUE_0: 'explicit' };
+      await run({ cwd: '/repo', argv: ['--version'], env });
+      const explicit = fake.spawns[1].spec.env;
+      assert.equal(explicit?.GIT_CONFIG_COUNT, '1');
+      assert.equal(explicit?.GIT_CONFIG_KEY_0, 'user.name');
+      assert.equal(explicit?.GIT_CONFIG_VALUE_0, 'explicit');
+    }
+    assert.equal(process.env.GIT_CONFIG_VALUE_0, 'inherited');
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 test('createRunJj: per-call options override the configured program, limits, and env', async () => {
