@@ -744,7 +744,7 @@ test('the client bundle is a classic script that registers a lazy sidebar tab', 
   assert.equal(typeof clientModule.apply, 'function', 'the client module exposes apply');
   assert.deepEqual(
     [...(clientModule.inject as readonly string[])],
-    ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'uiSession.sessionStatus'],
+    ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'uiSession:sessionStatus'],
     'the tab registry and session-status service must be injected explicitly',
   );
 

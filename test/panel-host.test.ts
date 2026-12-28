@@ -203,6 +203,16 @@ test('a non-jj directory returns a reason instead of throwing', async () => {
   assert.match(overview.reason ?? '', /no jj workspace here/);
 });
 
+test('a default workspace without diagnostic text leaves the localized empty hint visible', async () => {
+  const notices = [{ code: 'JJ_NOT_FOUND', detail: '  ' }];
+  const service = fakeService(zeroCalls(), {
+    detect: async () => ({ ...descriptor('none'), notices }) as VcsDescriptor,
+  });
+  const overview = await buildJjOverview(service, '/tmp', { enabled: true });
+  assert.equal(overview.workspace, undefined);
+  assert.equal(overview.reason, undefined);
+});
+
 test('GET /api/jj.overview caches per directory and refresh invalidates it', async () => {
   const calls = zeroCalls();
   const host = fakeHost();

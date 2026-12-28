@@ -2639,7 +2639,7 @@
   }
 
   /** Cordis client services this bundle waits for before `apply` runs. */
-  const inject = ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'uiSession.sessionStatus'];
+  const inject = ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'uiSession:sessionStatus'];
 
   interface LoaderGlobal {
     __ModuleLoader__?: {

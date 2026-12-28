@@ -658,12 +658,11 @@ export async function buildJjOverview(
     operations: [],
   };
   if (kind !== 'jj-colocated' && kind !== 'jj-native') {
-    return {
-      ...empty,
-      ...(descriptor.notices.length > 0
-        ? { reason: descriptor.notices.map((notice) => notice.detail).join('; ') }
-        : {}),
-    };
+    const reason = descriptor.notices
+      .map((notice) => notice.detail.trim())
+      .filter(Boolean)
+      .join('; ');
+    return reason ? { ...empty, reason } : empty;
   }
   const workspace = {
     kind,
