@@ -48,6 +48,7 @@ import {
   type MultiSessionGuidanceMode,
   type ParallelSessionDetection,
 } from './multi-session.ts';
+import { isRemoteOnlySession } from './policies.ts';
 import type { VcsKind, VcsSniff } from './types.ts';
 
 /** Prompt-context name (unique in its scope; a duplicate registration throws). */
@@ -262,7 +263,7 @@ export function installJjPromptContext(host: JjPromptHost, options: JjPromptCont
   };
 
   const textForAgent = (agent: JjPromptAgent | undefined): string => {
-    if (agent === undefined) return '';
+    if (agent === undefined || isRemoteOnlySession(agent.session, (name) => host.get?.(name))) return '';
     try {
       const workingDirectory = host.get?.('workingDirectory') as { get?: (key: unknown) => unknown } | undefined;
       if (typeof workingDirectory?.get !== 'function') return '';

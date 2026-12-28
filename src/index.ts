@@ -33,7 +33,7 @@ import {
 } from './guard.ts';
 import type { JjLiveSession } from './multi-session.ts';
 import { sniffVcsSync } from './detect.ts';
-import { canonicalWorkspacePath } from './policies.ts';
+import { canonicalWorkspacePath, isRemoteOnlySession } from './policies.ts';
 import { readSessionHeartbeats, removeSessionHeartbeat, writeSessionHeartbeat } from './session-heartbeat.ts';
 import { registerJjPanelRoutes, type JjPanelLiveSession, type JjPanelRouteHost } from './panel-host.ts';
 import { installJjPromptContext } from './prompt-context.ts';
@@ -312,6 +312,9 @@ export function apply(ctx: Context, config: JjPluginConfig = {}): void {
       for (const entry of roots) {
         const session = entry?.session;
         if (session === undefined) continue;
+        const peerId = sessionIdOf(session);
+        if (peerId !== undefined) inProcessIds.add(peerId);
+        if (isRemoteOnlySession(session, readService)) continue;
         let peerCwd: unknown;
         try {
           peerCwd = workingDirectory.get(session);
@@ -319,8 +322,6 @@ export function apply(ctx: Context, config: JjPluginConfig = {}): void {
           continue;
         }
         if (typeof peerCwd !== 'string' || peerCwd.length === 0) continue;
-        const peerId = sessionIdOf(session);
-        if (peerId !== undefined) inProcessIds.add(peerId);
         const active = sessionIsActive(session);
         sessions.push({ session, cwd: peerCwd, ...(active !== undefined ? { active } : {}) });
       }
@@ -464,8 +465,19 @@ export function apply(ctx: Context, config: JjPluginConfig = {}): void {
       const session = args[0];
       const event = args[1] as { type?: unknown; data?: unknown } | undefined;
       if (session === undefined || event === undefined) return;
+      if (
+        event.type !== 'turn/end' &&
+        event.type !== 'workspace-root/change' &&
+        event.type !== 'working-directory/change'
+      ) {
+        return;
+      }
       const sessionId = sessionIdOf(session);
       if (sessionId === undefined || !hasTrackedHeartbeat(sessionId)) return;
+      if (isRemoteOnlySession(session, readService)) {
+        if (sandboxModeOf(session) !== 'read-only') clearHeartbeatsForSession(sessionId);
+        return;
+      }
       if (event.type === 'turn/end') {
         if (sandboxModeOf(session) === 'read-only') return;
         const now = Date.now();
@@ -482,12 +494,10 @@ export function apply(ctx: Context, config: JjPluginConfig = {}): void {
         }
         return;
       }
-      if (event.type === 'workspace-root/change' || event.type === 'working-directory/change') {
-        const nextCwd =
-          event.data !== null && typeof event.data === 'object' ? (event.data as { cwd?: unknown }).cwd : undefined;
-        if (typeof nextCwd !== 'string' || nextCwd.length === 0) return;
-        syncSessionHeartbeat(session, nextCwd, workspaceIdentityOf(nextCwd));
-      }
+      const nextCwd =
+        event.data !== null && typeof event.data === 'object' ? (event.data as { cwd?: unknown }).cwd : undefined;
+      if (typeof nextCwd !== 'string' || nextCwd.length === 0) return;
+      syncSessionHeartbeat(session, nextCwd, workspaceIdentityOf(nextCwd));
     });
     listen.call(ctx, 'session/disposed', (...args: unknown[]) => {
       const sessionId = sessionIdOf(args[0]);
@@ -588,7 +598,7 @@ export function apply(ctx: Context, config: JjPluginConfig = {}): void {
     };
     const syncSessionGrants = (session: unknown, cwd: unknown): void => {
       if (typeof session !== 'object' || session === null) return;
-      if (typeof cwd !== 'string' || cwd.length === 0) {
+      if (typeof cwd !== 'string' || cwd.length === 0 || isRemoteOnlySession(session, readService)) {
         releaseSessionGrants(session);
         return;
       }
@@ -845,7 +855,7 @@ export function apply(ctx: Context, config: JjPluginConfig = {}): void {
       const observations: JjPanelLiveSession[] = [];
       for (const entry of roots) {
         const session = entry?.session;
-        if (session === undefined) continue;
+        if (session === undefined || isRemoteOnlySession(session, readService)) continue;
         let sessionCwd: unknown;
         try {
           sessionCwd = workingDirectory?.get?.(session);

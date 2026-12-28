@@ -23,6 +23,23 @@ import {
 import type { VcsDescriptor } from './types.ts';
 
 /**
+ * DSH keeps a local working-directory anchor even when the selected execution
+ * host is the only machine the Session can use. A switchable Session can still
+ * work locally. Older profiles without either service retain local behavior.
+ */
+export function isRemoteOnlySession(session: unknown, get: ((name: string) => unknown) | undefined): boolean {
+  if (session === undefined || get === undefined) return false;
+  try {
+    const policy = get('execHostPolicy') as { canSwitchHosts?(session: unknown): boolean } | undefined;
+    if (policy?.canSwitchHosts?.(session) !== false) return false;
+    const directory = get('workingDirectory') as { host?(session: unknown): unknown } | undefined;
+    return directory?.host?.(session) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Whether an error is jj's "working copy is stale" refusal.
  *
  * Another workspace rewrote the change this workspace has checked out; every read and

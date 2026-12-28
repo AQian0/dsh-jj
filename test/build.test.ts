@@ -1390,6 +1390,8 @@ test('runtime heartbeats deduplicate in-process peers, flip idle on turn/end, an
     [sessionB, { openTurnStartSeq: null }],
   ]);
   let sandboxMode: 'read-only' | 'workspace-write' = 'workspace-write';
+  let remoteSessionOnly: unknown;
+  let canSwitchHosts = false;
 
   const captured: CapturedPromptContext[] = [];
   const ctx = new Context();
@@ -1402,7 +1404,12 @@ test('runtime heartbeats deduplicate in-process peers, flip idle on turn/end, an
     getContextOrder: () => 100,
   });
   ctx.provide('workingDirectory');
-  ctx.set('workingDirectory', { get: (session: unknown) => cwdBySession.get(session) });
+  ctx.set('workingDirectory', {
+    get: (session: unknown) => cwdBySession.get(session),
+    host: (session: unknown) => (session === remoteSessionOnly ? { id: 'ssh-box', cwd: '/remote' } : undefined),
+  });
+  ctx.provide('execHostPolicy');
+  ctx.set('execHostPolicy', { canSwitchHosts: () => canSwitchHosts });
   ctx.provide('agents');
   ctx.set('agents', {
     list: () => [{ session: sessionA }, { session: sessionB }, { session: subagent }],
@@ -1418,6 +1425,21 @@ test('runtime heartbeats deduplicate in-process peers, flip idle on turn/end, an
   const peerHbFile = sessionHeartbeatPath(jjRepoPath, sessionA.id);
   assert.equal(existsSync(peerHbFile), true);
   assert.equal((JSON.parse(readFileSync(peerHbFile, 'utf8')) as { active?: boolean }).active, true);
+
+  // A remote-only selection retains a local anchor, but cannot operate on that checkout.
+  remoteSessionOnly = sessionA;
+  (ctx as unknown as { emit: (event: string, ...args: unknown[]) => void }).emit('session/event', sessionA, {
+    type: 'workspace-root/change',
+    data: { cwd: repo, host: { id: 'ssh-box', cwd: '/remote' } },
+  });
+  assert.equal(captured[0]?.text({ agent: { session: sessionA } }), '');
+  assert.equal(existsSync(peerHbFile), false, 'the old local heartbeat must be cleared on a host switch');
+  assert.doesNotMatch(captured[0]!.text({ agent: { session: sessionB } }), /Parallel sessions/);
+  canSwitchHosts = true;
+  assert.match(captured[0]!.text({ agent: { session: sessionA } }), /Prefer jj/);
+  assert.ok(existsSync(peerHbFile), 'a switchable Session still has access to local tools');
+  remoteSessionOnly = undefined;
+  canSwitchHosts = false;
 
   // 2. Even if `sessionA` still had `active: true` on disk before `turn/end` processed,
   // an in-process assembly for `sessionB` trusts `turnBoundary` (`openTurnStartSeq: null`)
@@ -1532,8 +1554,11 @@ test('runtime grants writable roots for linked jj workspaces of the original rep
   const ctx = new Context();
   const session = { id: 'grant-session', header: { cwd: repo } };
   let currentCwd = repo;
+  let remoteHost: { id: string; cwd: string } | undefined;
   ctx.provide('workingDirectory');
-  ctx.set('workingDirectory', { get: () => currentCwd });
+  ctx.set('workingDirectory', { get: () => currentCwd, host: () => remoteHost });
+  ctx.provide('execHostPolicy');
+  ctx.set('execHostPolicy', { canSwitchHosts: () => false });
   ctx.provide('sandboxPolicy');
   ctx.set('sandboxPolicy', {
     resolve: () => ({ mode: 'workspace-write', workspaceRoot: currentCwd }),
@@ -1567,6 +1592,13 @@ test('runtime grants writable roots for linked jj workspaces of the original rep
     granted.some((dir) => dir.endsWith('/.git')),
     `colocated linked jj workspace must grant shared .git, got: ${JSON.stringify(granted)}`,
   );
+
+  remoteHost = { id: 'ssh-box', cwd: '/remote' };
+  emit('session/event', session, { type: 'workspace-root/change', data: { cwd: sibling, host: remoteHost } });
+  assert.equal(activeGrants.get(session)?.size, 0, 'a remote-only Session needs no local metadata grants');
+  remoteHost = undefined;
+  emit('session/event', session, { type: 'workspace-root/change', data: { cwd: sibling } });
+  assert.equal(activeGrants.get(session)?.size, granted.length);
 
   // Returning to the main repo releases those grants.
   currentCwd = repo;
