@@ -373,27 +373,24 @@ test('the release workflow validates every published entry and locale', () => {
   assert.doesNotMatch(workflow, /'src\//, 'release.yml must not expect raw TypeScript sources in the tarball');
 });
 
-test('engines.dsh and DSH peer ranges lock the 0.3.x line instead of pinning one runtime', () => {
+test('engines.dsh and DSH peers follow the 0.4.x line with matching session fixtures', () => {
   const manifest = readPackageManifest();
   const engineDsh = manifest.engines?.dsh ?? '';
-  // In SemVer 0.y.z, `^0.3.0-rc.1` locks the second number (`>=0.3.0-rc.1 <0.4.0-0`),
-  // admitting 0.3.x patch/prerelease updates while rejecting 0.4.0+.
-  assert.match(
-    engineDsh,
-    /^\^0\.3\.\d+(?:-[0-9A-Za-z.-]+)?$/,
-    `engines.dsh must declare a 0.3.x caret range, got ${JSON.stringify(engineDsh)}`,
-  );
+  assert.equal(engineDsh, '^0.4.0-rc.1', 'admit the tested RC and stable 0.4.x releases only');
   const dshPeers = Object.entries(manifest.peerDependencies ?? {}).filter(
     ([name]) => name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-'),
   );
   assert.ok(dshPeers.length > 0, 'the manifest must state its DSH runtime requirement');
   for (const [name, range] of dshPeers) {
-    assert.match(
-      range,
-      /^\^0\.3\.\d+(?:-[0-9A-Za-z.-]+)?$/,
-      `${name} must declare a 0.3.x caret range matching engines.dsh, got ${JSON.stringify(range)}`,
-    );
     assert.equal(range, engineDsh, `${name} peer range (${range}) must stay aligned with engines.dsh (${engineDsh})`);
+  }
+  const workingDirectory = JSON.parse(
+    readFileSync(new URL(import.meta.resolve('@deepseek-ai/dsh-working-directory/package.json')), 'utf8'),
+  ) as PackageManifest;
+  const projection = workingDirectory.peerDependencies?.['@deepseek-ai/dsh-session-projection'];
+  assert.ok(projection, 'workingDirectory must declare its session projection peer');
+  for (const name of ['@deepseek-ai/dsh-session-projection', '@deepseek-ai/dsh-session-data']) {
+    assert.equal(manifest.devDependencies?.[name], projection, `${name} must match the installed workingDirectory`);
   }
 });
 
