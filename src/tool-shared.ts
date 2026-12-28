@@ -62,7 +62,7 @@ export interface JjToolsHost {
    * `[workspaceRoot, /tmp, os.tmpdir()]`.
    */
   readonly sandboxPolicy?: {
-    resolve(request?: { readonly session?: unknown }):
+    resolve(request?: { readonly session?: unknown; readonly parent?: symbol }):
       | {
           readonly mode?: unknown;
           readonly workspaceRoot?: unknown;
@@ -153,6 +153,8 @@ export {
 export interface ToolExec {
   readonly agent?: unknown;
   readonly callId?: string;
+  /** Opaque identity of an enclosing PTC execution, supplied by the runtime. */
+  readonly parent?: { readonly token: symbol };
   readonly signal?: AbortSignal;
 }
 
@@ -163,8 +165,8 @@ export interface ToolContext {
   readonly cwdFor: (exec: ToolExec) => Promise<string>;
   /** Executions already evaluated by the `tools/pre-execute` waterfall listener. */
   readonly preCheckedExecs?: WeakSet<object>;
-  /** Bounded call-id fallback when an around-wrapper clones `exec`. */
-  readonly preCheckedCallIds?: Set<string>;
+  /** DSH execution identities survive wrappers that clone `exec`. */
+  readonly preCheckedTokens?: Set<symbol>;
 }
 
 export async function requireWorkspace(

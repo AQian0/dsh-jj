@@ -128,14 +128,14 @@ export function registerJjTools(
     }
   };
   const preCheckedExecs = new WeakSet<object>();
-  const preCheckedCallIds = new Set<string>();
+  const preCheckedTokens = new Set<symbol>();
   const toolContext: ToolContext = {
     service: options.service,
     config,
     host,
     cwdFor,
     preCheckedExecs,
-    preCheckedCallIds,
+    preCheckedTokens,
   };
   const definitions = jjToolDefinitions(toolContext);
   const registeredNames = new Set(definitions.map((definition) => definition.name));
@@ -155,6 +155,8 @@ export function registerJjTools(
           readonly arguments?: unknown;
           readonly agent?: unknown;
           readonly callId?: unknown;
+          readonly token?: unknown;
+          readonly parent?: { readonly token?: unknown };
           readonly signal?: unknown;
         };
         const toolName = typeof execRecord.name === 'string' ? execRecord.name : '';
@@ -171,16 +173,19 @@ export function registerJjTools(
         const exec: ToolExec = {
           ...(execRecord.agent !== undefined ? { agent: execRecord.agent } : {}),
           ...(typeof execRecord.callId === 'string' ? { callId: execRecord.callId } : {}),
+          ...(typeof execRecord.parent?.token === 'symbol' ? { parent: { token: execRecord.parent.token } } : {}),
           ...(execRecord.signal instanceof AbortSignal ? { signal: execRecord.signal } : {}),
         };
         const decision = await evaluateJjToolSandbox(toolContext, toolName, execRecord.arguments, exec);
-        preCheckedExecs.add(rawExec);
-        if (typeof execRecord.callId === 'string' && execRecord.callId.length > 0) {
-          preCheckedCallIds.add(execRecord.callId);
-          if (preCheckedCallIds.size > 512) {
-            const oldest = preCheckedCallIds.values().next();
-            if (!oldest.done) preCheckedCallIds.delete(oldest.value);
+        if (typeof execRecord.token === 'symbol') {
+          preCheckedTokens.add(execRecord.token);
+          // Rejected or cancelled calls never reach the executable wrapper.
+          if (preCheckedTokens.size > 512) {
+            const oldest = preCheckedTokens.values().next();
+            if (!oldest.done) preCheckedTokens.delete(oldest.value);
           }
+        } else {
+          preCheckedExecs.add(rawExec);
         }
         if (decision.kind === 'ask') return decision;
         return downstream ?? { kind: 'allow' };

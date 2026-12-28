@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
 import ToolRuntime, { type JsonSchemaNode, type ToolDefinition } from '@deepseek-ai/dsh-tools';
-import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline';
+import { NativeToolRegistry, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline';
 import { resolveConfig } from '../src/config.ts';
 import { detectVcs } from '../src/detect.ts';
 import { createCommandRunJj, JjError } from '../src/jj-command.ts';
@@ -3332,6 +3332,74 @@ test('sandboxPolicy read-only: read tools never snapshot dirty working copies an
   const allowedCommit = await runTool('jj_commit', { message: 'feat: user approved in read-only' });
   assert.equal(allowedCommit.isError, false, 'approved mutation runs cleanly');
   assert.equal(approvalCalls.length, 2, 'prompted once for jj_commit');
+});
+
+test('nested jj calls use the DSH execution grant without sharing approvals by call id', async (t) => {
+  const { fx, repo, operations } = await makeAmendFixture(t, 'dsh-jj-ptc-grant');
+  const agent = { id: 'ptc-agent', session: { id: 'ptc-session', header: { cwd: repo } } };
+  const parent = { token: Symbol('ptc') as ExecContext['token'], host: undefined };
+  const ctx = new Context();
+  ctx.provide('systemPrompt', {
+    tools: () => () => {},
+    section: () => () => {},
+    context: () => {},
+    getContextOrder: () => 0,
+  });
+  ctx.provide('jj', toolService(fx, operations));
+  ctx.provide('workingDirectory', { ensure: async () => repo, get: () => repo });
+  let grantActive = true;
+  const requests: Array<{ session?: unknown; parent?: symbol }> = [];
+  ctx.provide('sandboxPolicy', {
+    resolve: (request: { session?: unknown; parent?: symbol }) => {
+      requests.push(request);
+      if (request.session === undefined) return { mode: 'danger-full-access' };
+      if (request.session !== agent.session) throw new Error('invalid session root');
+      const granted = grantActive && request.parent === parent.token && request.session === agent.session;
+      return { mode: granted ? 'workspace-write' : 'read-only', workspaceRoot: repo };
+    },
+  });
+  new ToolRuntime(ctx);
+  ctx.tools.setRoot(new NativeToolRegistry());
+  applyTools(ctx, {});
+  const pipeline = new ToolExecutionPipeline(ctx, { get: (name) => ctx.tools.getRegistration(name) });
+  const args = { message: 'feat: scoped grant' };
+  const call = {
+    ...fakeExec(agent),
+    callId: 'same-id' as ExecContext['callId'],
+    name: 'jj_describe',
+    arguments: args,
+    parent,
+  };
+  const prepared = await pipeline.prepare(call);
+  assert.deepEqual(requests[0], { session: agent.session, parent: parent.token });
+  assert.equal(prepared.kind, 'dispatch', 'the enclosing program has already obtained workspace access');
+  const describe = ctx.tools.getRegistration('jj_describe')!;
+  // A different call with the same wire id cannot consume the prepared execution's permission.
+  await assert.rejects(
+    () => describe.execute(args, { ...call, token: Symbol('other') as ExecContext['token'], parent: undefined }),
+    /read-only/,
+  );
+  const outcome = await pipeline.complete(prepared.exec, await pipeline.dispatch(prepared.exec));
+  assert.equal(outcome.isError, false);
+  const direct = { ...call, token: Symbol('direct') as ExecContext['token'] };
+  await describe.execute({ message: 'feat: direct nested call' }, direct);
+  grantActive = false;
+  await assert.rejects(() => describe.execute(args, direct), /read-only/);
+  await assert.rejects(
+    () => describe.execute(args, { ...direct, ...fakeExec({ session: { id: 'invalid' } }) }),
+    /invalid session root/,
+  );
+
+  // Read flags must consult the same resolver after the enclosing grant expires.
+  await writeFixtureFile(fx, repo, 'ptc-dirty.txt', 'unsnapshotted\n');
+  const before = (await operations.opLog(repo, 10)).map((entry) => entry.id);
+  const status = ctx.tools.getRegistration('jj_status')!;
+  await status.execute({ details: true }, { ...call, token: Symbol('read') as ExecContext['token'] });
+  assert.equal(requests.at(-1)?.parent, parent.token);
+  assert.deepEqual(
+    (await operations.opLog(repo, 10)).map((entry) => entry.id),
+    before,
+  );
 });
 
 test('sandboxPolicy workspace-write: os.tmpdir() isolation needs zero prompts while external paths require approval', async (t) => {

@@ -56,9 +56,10 @@ import {
 import type { JjOperations } from './service.ts';
 
 /** Resolve the effective DSH file-sandbox policy for the agent making a tool call. */
-function resolveAgentSandboxPolicy(host: JjToolsHost, agent: unknown): JjSandboxPolicy | undefined {
-  const resolvePolicy = host.sandboxPolicy?.resolve;
-  if (typeof resolvePolicy !== 'function') return undefined;
+function resolveAgentSandboxPolicy(host: JjToolsHost, exec: ToolExec): JjSandboxPolicy | undefined {
+  const policy = host.sandboxPolicy;
+  if (typeof policy?.resolve !== 'function') return undefined;
+  const { agent } = exec;
   const session = typeof agent === 'object' && agent !== null ? (agent as { session?: unknown }).session : undefined;
   const parse = (raw: unknown): JjSandboxPolicy | undefined => {
     if (typeof raw !== 'object' || raw === null) return undefined;
@@ -77,20 +78,20 @@ function resolveAgentSandboxPolicy(host: JjToolsHost, agent: unknown): JjSandbox
         : {}),
     };
   };
-  try {
-    return parse(resolvePolicy.call(host.sandboxPolicy, session !== undefined ? { session } : {}));
-  } catch {
-    try {
-      return parse(resolvePolicy.call(host.sandboxPolicy, {}));
-    } catch {
-      return undefined;
-    }
-  }
+  // An invalid Session root must not silently fall back to the host-wide policy.
+  const resolved = parse(
+    policy.resolve({
+      ...(session !== undefined ? { session } : {}),
+      ...(typeof exec.parent?.token === 'symbol' ? { parent: exec.parent.token } : {}),
+    }),
+  );
+  if (resolved === undefined) throw new Error('dsh-jj: cannot resolve the sandbox policy for this tool execution.');
+  return resolved;
 }
 
 /** Whether a tool call is running under DSH's `read-only` sandbox policy. */
 function isReadOnlyExecution(host: JjToolsHost, exec: ToolExec): boolean {
-  return resolveAgentSandboxPolicy(host, exec.agent)?.mode === 'read-only';
+  return resolveAgentSandboxPolicy(host, exec)?.mode === 'read-only';
 }
 
 /** Model-facing note when an approved workspace switch lands outside `workspace-write` roots. */
@@ -101,7 +102,7 @@ function workspaceSandboxBoundaryNote(
   entered: boolean,
 ): string {
   if (!entered) return '';
-  const policy = resolveAgentSandboxPolicy(host, exec.agent);
+  const policy = resolveAgentSandboxPolicy(host, exec);
   if (policy?.mode !== 'workspace-write') return '';
   if (isPathWithinSandboxRoots(workspacePath, sandboxWritableRoots(policy))) return '';
   const rootLabel = policy.workspaceRoot.trim().length > 0 ? policy.workspaceRoot : 'unset';
@@ -120,7 +121,7 @@ export async function evaluateJjToolSandbox(
   rawArgs: unknown,
   exec: ToolExec,
 ): Promise<JjToolSandboxDecision> {
-  const policy = resolveAgentSandboxPolicy(context.host, exec.agent);
+  const policy = resolveAgentSandboxPolicy(context.host, exec);
   if (policy === undefined || policy.mode === 'danger-full-access') return { kind: 'allow' };
   const toolClass = JJ_TOOL_SANDBOX_CLASSES[toolName];
   if (toolClass === undefined || toolClass === 'read') return { kind: 'allow' };
@@ -1970,9 +1971,9 @@ export function jjToolDefinitions(context: ToolContext): ToolDefinition[] {
 /**
  * Enforce the sandbox policy on direct `ToolDefinition.execute` calls that bypassed `tools/pre-execute`.
  *
- * When a call traversed `ToolRuntime`'s `tools/pre-execute` waterfall, `preCheckedExecs`
- * (or `preCheckedCallIds` when an around-wrapper cloned `exec`) records that the sandbox
- * gate already ran and any `ask` decision was already routed through `ApprovalService`.
+ * Consume the runtime's execution token exactly once. A wire call id can be reused
+ * by another Session or program and must never stand in for an approval. Hosts
+ * without tokens must pass the same execution object through both stages.
  * Direct callers (tests, embedders, or hosts without `tools/pre-execute`) run the same
  * evaluation here and route `ask` decisions through `host.approval` when available.
  */
@@ -1986,8 +1987,9 @@ function withSandboxGate(definition: ToolDefinition, context: ToolContext): Tool
           ? (execObject as { callId: string }).callId
           : undefined;
       const alreadyChecked =
-        (execObject !== undefined && context.preCheckedExecs?.has(execObject) === true) ||
-        (callId !== undefined && callId.length > 0 && context.preCheckedCallIds?.delete(callId) === true);
+        typeof execObject?.token === 'symbol'
+          ? context.preCheckedTokens?.delete(execObject.token)
+          : execObject !== undefined && context.preCheckedExecs?.delete(execObject);
       if (!alreadyChecked) {
         const decision = await evaluateJjToolSandbox(context, definition.name, args, exec);
         if (decision.kind === 'ask') {
@@ -2017,7 +2019,6 @@ function withSandboxGate(definition: ToolDefinition, context: ToolContext): Tool
           }
         }
       }
-      if (execObject !== undefined) context.preCheckedExecs?.add(execObject);
       return await definition.execute(args, exec);
     },
   };
